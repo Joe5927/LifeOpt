@@ -1,0 +1,6 @@
+streamlit>=1.40
+ortools>=9.10
+pandas
+plotly
+requests
+google-genai
