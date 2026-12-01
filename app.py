@@ -7,20 +7,47 @@ from storage import register,login,load,save
 from services import ai_task,route_minutes
 st.set_page_config(page_title='LifeOpt',layout='wide'); st.title('LifeOpt 智慧生活排程')
 if 'user' not in st.session_state:
-    name=st.text_input('帳號'); pw=st.text_input('密碼（至少10字元）',type='password')
+    email=st.text_input('電子郵件', key='login_email')
+    pw=st.text_input('密碼（至少10字元）',type='password',key='login_password')
     a,b=st.columns(2)
     if a.button('登入'):
-        if login(name,pw): st.session_state.user=name; st.rerun()
-        else: st.error('登入失敗')
-    if b.button('註冊'): st.info('註冊成功，請登入' if register(name,pw) else '註冊失敗')
+        try:
+            user_id=login(email,pw)
+        except Exception:
+            st.error('登入失敗：請確認電子郵件已驗證、密碼正確及連線正常。')
+        else:
+            st.session_state.user=user_id
+            st.rerun()
+    if b.button('註冊'):
+        try:
+            register(email,pw)
+        except Exception:
+            st.error('註冊失敗：請確認電子郵件格式、密碼至少10字元及服務額度。')
+        else:
+            st.info('若註冊成功，請依電子郵件驗證指示完成驗證，再登入。若已註冊，請直接登入。')
     st.stop()
 user=st.session_state.user
 if st.sidebar.button('登出'):
+    from storage import logout
+    try:
+        logout()
+    except Exception:
+        pass
     st.session_state.clear(); st.rerun()
-if 'data' not in st.session_state: st.session_state.data=load(user)
+if 'data' not in st.session_state:
+    try:
+        st.session_state.data=load(user)
+    except Exception:
+        st.error('無法讀取雲端資料，請重新登入或檢查資料庫設定。')
+        st.stop()
 d=st.session_state.data
 for k,v in {'defaults':DEFAULTS.copy(),'tasks':[],'fixed':[],'periods':[],'categories':CATEGORIES.copy(),'result':None,'wake':32,'sleep':0,'free':60,'mode':'平衡'}.items(): d.setdefault(k,v)
-def persist(): save(user,d)
+def persist():
+    try:
+        save(user,d)
+    except Exception:
+        st.error('雲端資料儲存失敗，請確認網路或重新登入。尚未確認本次變更已儲存。')
+        st.stop()
 def slot(day,t): return day*96+t.hour*4+t.minute//15
 def tm(label,value=time(9),key=None): return st.time_input(label,value,step=900,key=key)
 startdate=st.sidebar.date_input('排程起始日期'); days=st.sidebar.radio('範圍',[1,7],format_func=lambda x:'單日' if x==1 else '每週'); H=days*96
@@ -89,7 +116,8 @@ with tabs[5]:
         idx=st.selectbox('套用至固定行程',range(len(d['fixed'])),format_func=lambda i:d['fixed'][i]['name']); use=st.checkbox('使用 API 估計值')
         if st.button('儲存交通時間'): d['fixed'][idx]['travel']=st.session_state.get('route',minutes) if use else minutes; persist()
 with tabs[6]:
-    d['mode']=st.radio('模式',list(MODES),index=list(MODES).index(d['mode'])); st.write('工作學習目標比例',MODES[d['mode']],'%'); persist()
+    d['mode']=st.radio('模式',list(MODES),index=list(MODES).index(d['mode'])); st.write('工作學習目標比例',MODES[d['mode']],'%')
+    if st.button('儲存模式'): persist(); st.success('已儲存模式')
 with tabs[7]:
     st.caption('可指定重排日期範圍；範圍外舊結果保留。彈性任務時間格相對於目前起始日期。')
     lo,hi=st.slider('重排日期（第幾天）',1,days,(1,days)) if days>1 else (1,1)
