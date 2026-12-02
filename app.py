@@ -4483,6 +4483,9 @@ with tabs[6]:
 
 with tabs[7]:
 
+    import json
+    import hashlib
+
     st.subheader("智慧排程最佳化")
 
     st.caption(
@@ -4490,65 +4493,1211 @@ with tabs[7]:
     )
 
     # ==========================================
-    # 1. 計算生活活動與任務數量
+    # 1. 輔助函式
     # ==========================================
 
-    active_life = [
-        config
-        for config in d.get("life_settings", {}).values()
-        if config.get("enabled", False)
+    def opt_slots(minutes):
+
+        return (int(minutes) + 14) // 15
+
+
+    def opt_time_label(s):
+
+        s = int(s)
+
+        day = s // 96
+
+        local_slot = s % 96
+
+        date = startdate + timedelta(days=day)
+
+        return (
+            f"{date} "
+            f"{local_slot // 4:02d}:"
+            f"{local_slot % 4 * 15:02d}"
+        )
+
+
+    # ==========================================
+    # 2. 展開固定行程
+    # ==========================================
+
+    fixed = []
+
+    for f in d["fixed"]:
+
+        for i in range(days):
+
+            date = startdate + timedelta(
+                days=i
+            )
+
+            matches = (
+
+                (
+                    f.get("repeat")
+
+                    and date.weekday()
+                    == f["weekday"]
+                )
+
+                or
+
+                (
+                    not f.get("repeat")
+
+                    and str(date)
+                    == f.get("date")
+                )
+
+            )
+
+            if matches:
+
+                fixed.append(
+
+                    dict(
+
+                        f,
+
+                        start=(
+                            i * 96
+                            + f["start"] % 96
+                        ),
+
+                        end=(
+                            i * 96
+                            + f["start"] % 96
+                            + f["end"]
+                            - f["start"]
+                        )
+
+                    )
+
+                )
+
+    # ==========================================
+    # 3. 複製正式彈性任務
+    # ==========================================
+
+    tasks = [
+        dict(t)
+        for t in d["tasks"]
     ]
 
-    life_count = len(active_life) * days
+    ordinary_count = len(tasks)
 
-    task_count = len(d["tasks"])
+    # ==========================================
+    # 4. 自動生成每日生活任務
+    # ==========================================
 
-    total_count = task_count + life_count
+    life_count = 0
+
+    for day in range(days):
+
+        for name, config in d.get(
+            "life_settings", {}
+        ).items():
+
+            if not config.get(
+                "enabled", False
+            ):
+
+                continue
+
+            tasks.append({
+
+                "name": (
+                    f"{name}｜第{day + 1}天"
+                ),
+
+                "duration": int(
+                    config["duration"]
+                ),
+
+                "category": config["category"],
+
+                "priority": 5,
+
+                "required": config.get(
+                    "required", True
+                ),
+
+                "split": config.get(
+                    "split", False
+                ),
+
+                "earliest": (
+                    day * 96
+                    + int(config["earliest"])
+                ),
+
+                "deadline": (
+                    day * 96
+                    + int(config["deadline"])
+                ),
+
+                "source": "daily_life"
+
+            })
+
+            life_count += 1
+
+    # ==========================================
+    # 5. 排程資料摘要
+    # ==========================================
+
+    st.subheader("本次排程摘要")
+
+    st.write(
+        f"排程期間：{startdate} ～ "
+        f"{startdate + timedelta(days=days - 1)}"
+    )
+
+    st.write(
+        f"目前排程模式：{d['mode']}模式"
+        f"（{MODES[d['mode']]}："
+        f"{100 - MODES[d['mode']]}）"
+    )
 
     c1, c2, c3, c4 = st.columns(4)
 
-    c1.metric("排程天數", days)
+    c1.metric(
+        "排程天數",
+        days
+    )
 
-    c2.metric("一般彈性任務", task_count)
+    c2.metric(
+        "一般彈性任務",
+        ordinary_count
+    )
 
-    c3.metric("每日生活任務", life_count)
+    c3.metric(
+        "每日生活任務",
+        life_count
+    )
 
-    c4.metric("總任務數量", total_count)
+    c4.metric(
+        "固定行程",
+        len(fixed)
+    )
 
-    st.write("目前排程模式：", d["mode"])
+    required_count = sum(
+        t.get("required", False)
+        for t in tasks
+    )
+
+    optional_count = (
+        len(tasks) - required_count
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "總彈性任務數",
+        len(tasks)
+    )
+
+    c2.metric(
+        "必要任務",
+        required_count
+    )
+
+    c3.metric(
+        "非必要任務",
+        optional_count
+    )
 
     # ==========================================
-    # 2. 最佳化模型設定
+    # 6. 建立清醒與睡眠時間格
     # ==========================================
 
-    with st.expander("最佳化模型設定"):
+    horizon = days * 96
+
+    wake_slot = int(d["wake"])
+
+    sleep_slot = int(d["sleep"])
+
+    free_slots = opt_slots(
+        d["free"]
+    )
+
+    awake_set = set()
+
+    for t in range(horizon):
+
+        local_slot = t % 96
+
+        if wake_slot < sleep_slot:
+
+            awake = (
+                wake_slot
+                <= local_slot
+                < sleep_slot
+            )
+
+        elif wake_slot > sleep_slot:
+
+            awake = (
+                local_slot >= wake_slot
+                or local_slot < sleep_slot
+            )
+
+        else:
+
+            awake = False
+
+        if awake:
+
+            awake_set.add(t)
+
+    # ==========================================
+    # 7. 固定行程及交通占用時間
+    # ==========================================
+
+    fixed_set = set()
+
+    travel_set = set()
+
+    occupied_by = {}
+
+    warning_messages = []
+
+    conflict_messages = []
+
+    for f in fixed:
+
+        start = int(f["start"])
+
+        end = int(f["end"])
+
+        travel_length = opt_slots(
+            f.get("travel", 0)
+        )
+
+        travel_start = (
+            start - travel_length
+        )
+
+        if not (
+            0 <= start < end <= horizon
+        ):
+
+            warning_messages.append(
+                f"「{f['name']}」"
+                "的固定行程時間超出排程範圍。"
+            )
+
+        if travel_start < 0:
+
+            warning_messages.append(
+                f"「{f['name']}」"
+                "的交通時間超出排程起點。"
+            )
+
+        event_slots = set(
+
+            range(
+                max(0, start),
+                min(horizon, end)
+            )
+
+        )
+
+        transport_slots = set(
+
+            range(
+                max(0, travel_start),
+                min(horizon, start)
+            )
+
+        )
+
+        fixed_set.update(
+            event_slots
+        )
+
+        travel_set.update(
+            transport_slots
+        )
+
+        blocks = [
+
+            (
+                f["name"],
+                event_slots
+            ),
+
+            (
+                f"前往 {f['name']}",
+                transport_slots
+            )
+
+        ]
+
+        for label, block in blocks:
+
+            # 檢查是否占用睡眠時段
+
+            if block - awake_set:
+
+                warning_messages.append(
+
+                    f"「{label}」"
+                    "包含睡眠時段，"
+                    "請確認生活設定。"
+
+                )
+
+            # 檢查固定行程及交通重疊
+
+            for t in sorted(block):
+
+                if t in occupied_by:
+
+                    conflict_messages.append(
+
+                        f"{opt_time_label(t)}："
+
+                        f"「{occupied_by[t]}」"
+
+                        f"與「{label}」重疊"
+
+                    )
+
+                else:
+
+                    occupied_by[t] = label
+
+    blocked_set = (
+        fixed_set | travel_set
+    )
+
+    # ==========================================
+    # 8. 每日可用任務時間
+    # ==========================================
+
+    capacity_rows = []
+
+    total_available = 0
+
+    for day in range(days):
+
+        day_slots = set(
+
+            range(
+                day * 96,
+                (day + 1) * 96
+            )
+
+        )
+
+        daily_awake = (
+
+            awake_set & day_slots
+
+        )
+
+        daily_fixed = (
+
+            fixed_set & daily_awake
+
+        )
+
+        # 使用集合差集避免重複扣除
+
+        daily_travel = (
+
+            (travel_set - fixed_set)
+
+            & daily_awake
+
+        )
+
+        daily_blocked = (
+
+            blocked_set & daily_awake
+
+        )
+
+        remaining_slots = (
+
+            len(daily_awake)
+
+            - len(daily_blocked)
+
+        )
+
+        available_slots = max(
+
+            0,
+
+            remaining_slots - free_slots
+
+        )
+
+        effective_free = min(
+
+            remaining_slots,
+
+            free_slots
+
+        )
+
+        if remaining_slots < free_slots:
+
+            warning_messages.append(
+
+                f"第 {day + 1} 天的剩餘清醒時間"
+
+                "不足以滿足最低自由時間。"
+
+            )
+
+        total_available += (
+
+            available_slots * 15
+
+        )
+
+        capacity_rows.append({
+
+            "日期": str(
+
+                startdate
+                + timedelta(days=day)
+
+            ),
+
+            "清醒時間": (
+                len(daily_awake) * 15
+            ),
+
+            "睡眠時間": (
+                96 - len(daily_awake)
+            ) * 15,
+
+            "固定行程": (
+                len(daily_fixed) * 15
+            ),
+
+            "交通時間": (
+                len(daily_travel) * 15
+            ),
+
+            "最低自由時間": (
+                free_slots * 15
+            ),
+
+            "自由時間預留": (
+                effective_free * 15
+            ),
+
+            "可用任務時間": (
+                available_slots * 15
+            )
+
+        })
+
+    # ==========================================
+    # 9. 任務需求分析
+    # ==========================================
+
+    required_minutes = sum(
+
+        opt_slots(t["duration"]) * 15
+
+        for t in tasks
+
+        if t.get("required", False)
+
+    )
+
+    optional_minutes = sum(
+
+        opt_slots(t["duration"]) * 15
+
+        for t in tasks
+
+        if not t.get("required", False)
+
+    )
+
+    total_demand = (
+
+        required_minutes
+        + optional_minutes
+
+    )
+
+    # ==========================================
+    # 10. 時間容量統計
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("排程時間容量分析")
+
+    capacity_df = pd.DataFrame(
+        capacity_rows
+    )
+
+    st.dataframe(
+
+        capacity_df.drop(
+            columns=["自由時間預留"]
+        ),
+
+        hide_index=True,
+
+        width="stretch"
+
+    )
+
+    st.caption(
+        "所有時間均以分鐘為單位。"
+        "固定行程及交通只扣除清醒時段內的占用，"
+        "重疊區間不會重複扣除。"
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+
+        "清醒時間合計",
+
+        f"{len(awake_set) * 15} 分鐘"
+
+    )
+
+    c2.metric(
+
+        "固定及交通占用",
+
+        f"{len(blocked_set & awake_set) * 15} 分鐘"
+
+    )
+
+    c3.metric(
+
+        "可用任務時間",
+
+        f"{total_available} 分鐘"
+
+    )
+
+    # ==========================================
+    # 11. 每日時間分配視覺化
+    # ==========================================
+
+    capacity_visual = capacity_df.melt(
+
+        id_vars="日期",
+
+        value_vars=[
+
+            "睡眠時間",
+
+            "固定行程",
+
+            "交通時間",
+
+            "自由時間預留",
+
+            "可用任務時間"
+
+        ],
+
+        var_name="時間類型",
+
+        value_name="分鐘"
+
+    )
+
+    capacity_fig = px.bar(
+
+        capacity_visual,
+
+        x="分鐘",
+
+        y="日期",
+
+        color="時間類型",
+
+        orientation="h",
+
+        color_discrete_map={
+
+            "睡眠時間": "#939AA7",
+
+            "固定行程": "#8064A2",
+
+            "交通時間": "#E69A9A",
+
+            "自由時間預留": "#299B80",
+
+            "可用任務時間": "#4472C4"
+
+        }
+
+    )
+
+    capacity_fig.update_layout(
+
+        barmode="stack",
+
+        height=max(
+            230,
+            days * 55 + 120
+        ),
+
+        xaxis=dict(
+
+            range=[0, 1440],
+
+            tickvals=list(
+                range(0, 1441, 240)
+            ),
+
+            ticktext=[
+
+                f"{h} 小時"
+
+                for h in range(0, 25, 4)
+
+            ],
+
+            title="每日時間總量"
+
+        ),
+
+        yaxis_title=None,
+
+        legend_title=None,
+
+        margin=dict(
+            t=20,
+            b=20,
+            l=20,
+            r=20
+        )
+
+    )
+
+    st.plotly_chart(
+
+        capacity_fig,
+
+        width="stretch"
+
+    )
+
+    st.caption(
+        "此圖表示每日時間總量分配，"
+        "並非實際行程的時間先後順序。"
+    )
+
+    # ==========================================
+    # 12. 任務需求與容量比較
+    # ==========================================
+
+    st.subheader("任務需求與容量比較")
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+
+        "必要任務需求",
+
+        f"{required_minutes} 分鐘"
+
+    )
+
+    c2.metric(
+
+        "非必要任務需求",
+
+        f"{optional_minutes} 分鐘"
+
+    )
+
+    c3.metric(
+
+        "全部任務需求",
+
+        f"{total_demand} 分鐘"
+
+    )
+
+    demand_df = pd.DataFrame({
+
+        "項目": [
+
+            "可用任務時間",
+
+            "全部任務需求",
+
+            "全部任務需求"
+
+        ],
+
+        "類型": [
+
+            "可用容量",
+
+            "必要任務",
+
+            "非必要任務"
+
+        ],
+
+        "分鐘": [
+
+            total_available,
+
+            required_minutes,
+
+            optional_minutes
+
+        ]
+
+    })
+
+    demand_fig = px.bar(
+
+        demand_df,
+
+        x="分鐘",
+
+        y="項目",
+
+        color="類型",
+
+        orientation="h",
+
+        text="分鐘",
+
+        color_discrete_map={
+
+            "可用容量": "#4472C4",
+
+            "必要任務": "#299B80",
+
+            "非必要任務": "#D1A15C"
+
+        }
+
+    )
+
+    demand_fig.update_layout(
+
+        barmode="stack",
+
+        height=230,
+
+        xaxis_title="分鐘",
+
+        yaxis_title=None,
+
+        legend_title=None,
+
+        margin=dict(
+            t=20,
+            b=20,
+            l=20,
+            r=20
+        )
+
+    )
+
+    st.plotly_chart(
+
+        demand_fig,
+
+        width="stretch"
+
+    )
+
+    # ==========================================
+    # 13. 容量不足提醒
+    # ==========================================
+
+    if required_minutes > total_available:
+
+        st.error(
+
+            "必要任務需求超出可用時間 "
+
+            f"{required_minutes - total_available} "
+
+            "分鐘。依目前容量估算，"
+
+            "無法安排所有必要任務。"
+
+        )
+
+    elif total_demand > total_available:
+
+        st.warning(
+
+            "全部任務需求超出可用時間 "
+
+            f"{total_demand - total_available} "
+
+            "分鐘，部分非必要任務可能無法安排。"
+
+        )
+
+    else:
+
+        st.success(
+
+            "總時間容量足夠，"
+
+            "剩餘容量為 "
+
+            f"{total_available - total_demand} "
+
+            "分鐘。"
+
+        )
+
+    st.caption(
+        "總時間容量足夠不代表一定存在可行解，"
+        "仍需考慮個別時間範圍、分段限制"
+        "及固定行程衝突。"
+    )
+
+    # ==========================================
+    # 14. 個別任務時間範圍檢查
+    # ==========================================
+
+    free_task_slots = (
+
+        awake_set - blocked_set
+
+    )
+
+    for t in tasks:
+
+        earliest = int(
+            t.get("earliest", 0)
+        )
+
+        deadline = int(
+            t.get("deadline", horizon)
+        )
+
+        duration_slots = opt_slots(
+            t["duration"]
+        )
+
+        if not (
+
+            0 <= earliest
+            < deadline
+            <= horizon
+
+        ):
+
+            warning_messages.append(
+
+                f"「{t['name']}」"
+
+                "的時間範圍不合法，"
+
+                "請至行程設定確認。"
+
+            )
+
+            continue
+
+        window_slots = set(
+
+            range(
+                earliest,
+                deadline
+            )
+
+        )
+
+        possible_slots = (
+
+            window_slots
+            & free_task_slots
+
+        )
+
+        if len(possible_slots) < duration_slots:
+
+            warning_messages.append(
+
+                f"「{t['name']}」"
+
+                "的指定時段內，"
+
+                "可用時間不足。"
+
+            )
+
+        # 不可分段任務需要連續時間格
+
+        elif not t.get("split", False):
+
+            longest_run = 0
+
+            current_run = 0
+
+            for s in range(
+                earliest,
+                deadline
+            ):
+
+                if s in possible_slots:
+
+                    current_run += 1
+
+                    longest_run = max(
+
+                        longest_run,
+
+                        current_run
+
+                    )
+
+                else:
+
+                    current_run = 0
+
+            if longest_run < duration_slots:
+
+                warning_messages.append(
+
+                    f"「{t['name']}」"
+
+                    "沒有足夠的連續時間"
+
+                    "完成不可分段任務。"
+
+                )
+
+    # ==========================================
+    # 15. 求解前檢查
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("求解前檢查")
+
+    warning_messages = list(
+
+        dict.fromkeys(
+            warning_messages
+        )
+
+    )
+
+    if conflict_messages:
+
+        st.warning(
+
+            "偵測到固定行程或交通時段重疊，"
+
+            "請檢查相關設定。"
+
+        )
+
+        with st.expander(
+            "查看重疊時間明細"
+        ):
+
+            for message in conflict_messages:
+
+                st.write(message)
+
+    if warning_messages:
+
+        st.warning(
+
+            f"發現 {len(warning_messages)} 項"
+
+            "可能影響排程的設定。"
+
+        )
+
+        with st.expander(
+            "查看求解前提醒",
+            expanded=True
+        ):
+
+            for message in warning_messages:
+
+                st.write(f"- {message}")
+
+    if (
+
+        not warning_messages
+
+        and not conflict_messages
+
+        and required_minutes <= total_available
+
+    ):
+
+        st.success(
+
+            "目前未發現明顯的時間範圍"
+
+            "或必要任務容量問題。"
+
+        )
+
+    st.caption(
+
+        "上述為初步檢查，"
+
+        "不會直接阻止求解；"
+
+        "最終可行性仍由 CP-SAT 判定。"
+
+    )
+
+    # ==========================================
+    # 16. 建立本次排程資料指紋
+    # ==========================================
+
+    signature_data = {
+
+        "model_version": "2.1",
+
+        "start_date": str(startdate),
+
+        "days": days,
+
+        "tasks": tasks,
+
+        "fixed": fixed,
+
+        "wake": d["wake"],
+
+        "sleep": d["sleep"],
+
+        "free": d["free"],
+
+        "mode": d["mode"],
+
+        "periods": d["periods"]
+
+    }
+
+    signature_text = json.dumps(
+
+        signature_data,
+
+        ensure_ascii=False,
+
+        sort_keys=True,
+
+        default=str
+
+    )
+
+    current_signature = hashlib.sha256(
+
+        signature_text.encode("utf-8")
+
+    ).hexdigest()
+
+    # ==========================================
+    # 17. 檢查舊排程是否仍然適用
+    # ==========================================
+
+    previous_result = d.get("result")
+
+    if previous_result is not None:
+
+        old_signature = previous_result.get(
+            "input_signature"
+        )
+
+        if old_signature != current_signature:
+
+            st.warning(
+
+                "目前設定與上一次求解時不同，"
+
+                "或舊結果尚未包含版本資訊。"
+
+                "建議重新執行最佳化。"
+
+            )
+
+        elif previous_result.get("status") in (
+
+            "OPTIMAL",
+
+            "FEASIBLE"
+
+        ):
+
+            st.info(
+
+                "目前已有符合本次輸入設定的"
+
+                "排程結果，可至「9 結果」查看。"
+
+            )
+
+    # ==========================================
+    # 18. 最佳化模型設定
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("最佳化求解設定")
+
+    with st.expander(
+        "最佳化模型設定"
+    ):
 
         st.write("模型版本：2.1")
 
         st.write("時間單位：15 分鐘")
 
-        st.write("最短分段時間：30 分鐘（短任務除外）")
+        st.write(
+            "最短分段時間：30 分鐘（短任務除外）"
+        )
 
-        st.write("每項任務最大分段次數：3 段")
-
-        st.write("目標函數權重")
+        st.write(
+            "每項任務最多分為 3 段"
+        )
 
         st.dataframe(
 
             pd.DataFrame({
 
                 "目標": [
+
                     "個人時間偏好",
+
                     "任務完成收益",
+
                     "模式比例偏差",
+
                     "額外分段懲罰"
+
                 ],
 
                 "權重": [
+
                     "25%",
+
                     "25%",
+
                     "45%",
+
                     "5%"
+
                 ]
 
             }),
@@ -4559,184 +5708,53 @@ with tabs[7]:
 
         )
 
-    # ==========================================
-    # 3. 求解時間設定
-    # ==========================================
-
     max_time = st.select_slider(
 
         "最長求解時間（秒）",
 
         options=[5, 10, 15, 30, 60],
 
-        value=15
+        value=15,
+
+        key="optimization_max_time"
 
     )
 
     st.caption(
+
         "若時間內未能證明全域最適性，"
+
         "系統仍可回傳已找到的可行解。"
+
     )
 
     # ==========================================
-    # 4. 執行最佳化
+    # 19. 執行最佳化
     # ==========================================
 
     if st.button(
-        "執行最佳化",
-        type="primary"
+
+        "執行智慧排程最佳化",
+
+        type="primary",
+
+        key="run_optimization_v21"
+
     ):
 
         try:
 
-            # ==================================
-            # 5. 展開固定行程
-            # ==================================
-
-            fixed = []
-
-            for f in d["fixed"]:
-
-                for i in range(days):
-
-                    date = (
-                        startdate
-                        + timedelta(days=i)
-                    )
-
-                    matches = (
-
-                        (
-                            f.get("repeat")
-
-                            and date.weekday()
-                            == f["weekday"]
-                        )
-
-                        or
-
-                        (
-                            not f.get("repeat")
-
-                            and str(date)
-                            == f.get("date")
-                        )
-
-                    )
-
-                    if matches:
-
-                        fixed.append(
-
-                            dict(
-
-                                f,
-
-                                start=(
-                                    i * 96
-                                    + f["start"] % 96
-                                ),
-
-                                end=(
-
-                                    i * 96
-
-                                    + f["start"] % 96
-
-                                    + f["end"]
-
-                                    - f["start"]
-
-                                )
-
-                            )
-
-                        )
-
-            # ==================================
-            # 6. 複製一般彈性任務
-            # ==================================
-
-            tasks = [
-                dict(t)
-                for t in d["tasks"]
-            ]
-
-            # ==================================
-            # 7. 自動生成每日生活任務
-            # ==================================
-
-            for day in range(days):
-
-                for name, config in d.get(
-                    "life_settings", {}
-                ).items():
-
-                    if not config.get(
-                        "enabled", False
-                    ):
-                        continue
-
-                    tasks.append({
-
-                        "name": (
-                            f"{name}｜第{day + 1}天"
-                        ),
-
-                        "duration": int(
-                            config["duration"]
-                        ),
-
-                        "category": config[
-                            "category"
-                        ],
-
-                        "priority": 5,
-
-                        "required": config.get(
-                            "required", True
-                        ),
-
-                        "split": config.get(
-                            "split", False
-                        ),
-
-                        "earliest": (
-
-                            day * 96
-
-                            + int(config["earliest"])
-
-                        ),
-
-                        "deadline": (
-
-                            day * 96
-
-                            + int(config["deadline"])
-
-                        ),
-
-                        "source": "daily_life"
-
-                    })
-
-            # ==================================
-            # 8. 顯示本次求解資訊
-            # ==================================
-
             st.info(
 
-                f"本次最佳化包含 "
-                f"{len(tasks)} 項彈性任務"
-                f"（含每日生活活動），"
+                f"本次求解包含 {len(tasks)} "
+
+                "項彈性任務（含每日生活活動），"
+
                 f"以及 {len(fixed)} 項固定行程。"
 
             )
 
-            # ==================================
-            # 9. 呼叫 v2.1 最佳化引擎
-            # ==================================
+            # 呼叫原本的 CP-SAT v2.1
 
             with st.spinner(
                 "正在求解最佳化模型..."
@@ -4759,19 +5777,33 @@ with tabs[7]:
                 )
 
             # ==================================
-            # 10. 儲存排程結果
+            # 20. 儲存結果及輸入資訊
             # ==================================
 
-            result["date"] = str(startdate)
+            result["date"] = str(
+                startdate
+            )
 
             result["days"] = days
+
+            result["input_signature"] = (
+                current_signature
+            )
+
+            result["max_time"] = max_time
+
+            result["generated_at"] = (
+
+                datetime.now().isoformat()
+
+            )
 
             d["result"] = result
 
             persist()
 
             # ==================================
-            # 11. 顯示求解狀態
+            # 21. 顯示求解狀態
             # ==================================
 
             status = result["status"]
@@ -4779,38 +5811,190 @@ with tabs[7]:
             if status == "OPTIMAL":
 
                 st.success(
-                    "最佳化完成，已證明取得全域最適解。"
+
+                    "最佳化完成，"
+
+                    "已找到並證明全域最適解。"
+
                 )
 
             elif status == "FEASIBLE":
 
                 st.info(
+
                     "已取得可行排程，"
+
                     "但尚未證明全域最適性。"
+
                 )
 
             elif status == "INFEASIBLE":
 
                 st.error(
+
                     "不存在符合所有硬性限制的排程。"
+
                     "請檢查必要任務、生活活動、"
+
                     "固定行程及可用時間。"
+
                 )
 
             elif status == "UNKNOWN":
 
                 st.warning(
+
                     "求解時間內尚未取得明確結果，"
+
                     "可以增加求解時間後重新嘗試。"
+
+                )
+
+            elif status == "MODEL_INVALID":
+
+                st.error(
+
+                    "數學模型設定不合法，"
+
+                    "請檢查模型參數。"
+
                 )
 
             else:
 
-                st.error(status)
+                st.error(
+
+                    f"求解狀態：{status}"
+
+                )
+
+            # ==================================
+            # 22. 顯示求解摘要
+            # ==================================
+
+            if status in (
+
+                "OPTIMAL",
+
+                "FEASIBLE"
+
+            ):
+
+                diagnostics = result.get(
+                    "diagnostics", {}
+                ) or {}
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+
+                    "求解狀態",
+
+                    status
+
+                )
+
+                solve_time = diagnostics.get(
+                    "solve_time"
+                )
+
+                c2.metric(
+
+                    "求解時間",
+
+                    (
+                        f"{solve_time:.2f} 秒"
+
+                        if solve_time is not None
+
+                        else "—"
+                    )
+
+                )
+
+                gap = diagnostics.get(
+                    "relative_gap"
+                )
+
+                c3.metric(
+
+                    "最適性證明",
+
+                    (
+                        "已證明"
+
+                        if status == "OPTIMAL"
+
+                        else "尚未證明"
+                    )
+
+                )
+
+                st.success(
+
+                    "排程結果已儲存，"
+
+                    "請切換至「9 結果」"
+
+                    "查看完整排程。"
+
+                )
 
         except Exception as e:
 
-            st.error(f"最佳化執行失敗：{e}")
+            st.error(
+
+                f"最佳化執行失敗：{e}"
+
+            )
+
+    # ==========================================
+    # 23. 求解狀態說明
+    # ==========================================
+
+    with st.expander(
+        "CP-SAT 求解狀態說明"
+    ):
+
+        st.dataframe(
+
+            pd.DataFrame({
+
+                "求解狀態": [
+
+                    "OPTIMAL",
+
+                    "FEASIBLE",
+
+                    "INFEASIBLE",
+
+                    "UNKNOWN",
+
+                    "MODEL_INVALID"
+
+                ],
+
+                "意義": [
+
+                    "已找到並證明全域最適解",
+
+                    "已找到可行解，但尚未證明最適性",
+
+                    "已證明不存在可行解",
+
+                    "尚未確定是否存在可行解",
+
+                    "數學模型設定不合法"
+
+                ]
+
+            }),
+
+            hide_index=True,
+
+            width="stretch"
+
+        )
 
 with tabs[8]:
 
