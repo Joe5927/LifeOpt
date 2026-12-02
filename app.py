@@ -652,226 +652,54 @@ with tabs[6]:
     d['mode']=st.radio('模式',list(MODES),index=list(MODES).index(d['mode'])); st.write('工作學習目標比例',MODES[d['mode']],'%')
     if st.button('儲存模式'): persist(); st.success('已儲存模式')
 
-with tabs[7]:
 
-    st.subheader("智慧排程最佳化")
+            tasks = [dict(t) for t in d["tasks"]]
 
-    st.caption(
-        "LifeOpt v2.1｜CP-SAT 多目標最佳化模型"
-    )
+            # ==========================================
+            # 自動生成每日生活任務
+            # ==========================================
 
-    c1, c2, c3 = st.columns(3)
+            for day in range(days):
 
-    c1.metric("排程天數", days)
-    c2.metric("彈性任務數量", len(d["tasks"]))
-    c3.metric("排程模式", d["mode"])
+                for name, config in d.get(
+                    "life_settings", {}
+                ).items():
 
-    with st.expander("最佳化模型設定"):
+                    if not config.get("enabled", False):
+                        continue
 
-        st.write("時間單位：15 分鐘")
-        st.write("最短分段時間：30 分鐘（短任務除外）")
-        st.write("最大分段次數：3 段")
+                    tasks.append({
 
-        st.write("目標函數權重")
+                        "name": f"{name}｜第{day + 1}天",
 
-        st.dataframe(pd.DataFrame({
+                        "duration": config["duration"],
 
-            "目標": [
-                "個人時間偏好",
-                "任務完成收益",
-                "模式比例偏差",
-                "額外分段懲罰"
-            ],
+                        "category": config["category"],
 
-            "權重": [
-                "25%",
-                "25%",
-                "45%",
-                "5%"
-            ]
+                        "priority": 5,
 
-        }), hide_index=True)
+                        "required": config.get(
+                            "required", True
+                        ),
 
-    max_time = st.select_slider(
+                        "split": config.get(
+                            "split", False
+                        ),
 
-        "最長求解時間（秒）",
+                        "earliest": (
+                            day * 96
+                            + config["earliest"]
+                        ),
 
-        options=[5, 10, 15, 30, 60],
+                        "deadline": (
+                            day * 96
+                            + config["deadline"]
+                        ),
 
-        value=15
+                        "source": "daily_life"
 
-    )
+                    })
 
-    st.caption(
-        "若時間內未能證明全域最適性，"
-        "系統仍可回傳已找到的可行解。"
-    )
-
-    if st.button("執行最佳化", type="primary"):
-
-        try:
-
-            fixed = []
-
-            # 展開固定行程
-
-            for f in d["fixed"]:
-
-                for i in range(days):
-
-                    date = startdate + timedelta(days=i)
-
-                    matches = (
-
-                        (
-                            f.get("repeat")
-
-                            and date.weekday() == f["weekday"]
-                        )
-
-                        or
-
-                        (
-                            not f.get("repeat")
-
-                            and str(date) == f.get("date")
-                        )
-
-                    )
-
-                    if matches:
-
-                        fixed.append(dict(
-
-                            f,
-
-                            start=i * 96 + f["start"] % 96,
-
-                            end=(
-                                i * 96
-                                + f["start"] % 96
-                                + f["end"]
-                                - f["start"]
-                            )
-
-                        ))
-
-            
-tasks = [dict(t) for t in d["tasks"]]
-
-# ==========================================
-# 自動生成每日生活任務
-# ==========================================
-
-for day in range(days):
-
-    for name, config in d.get(
-        "life_settings", {}
-    ).items():
-
-        if not config.get("enabled", False):
-            continue
-
-        tasks.append({
-
-            "name": (
-                f"{name}｜第{day + 1}天"
-            ),
-
-            "duration": config["duration"],
-
-            "category": config["category"],
-
-            "priority": 5,
-
-            "required": config.get(
-                "required", True
-            ),
-
-            "split": config.get(
-                "split", False
-            ),
-
-            "earliest": (
-
-                day * 96
-                + config["earliest"]
-
-            ),
-
-            "deadline": (
-
-                day * 96
-                + config["deadline"]
-
-            ),
-
-            "source": "daily_life"
-
-        })
-
-
-            with st.spinner("正在求解最佳化模型..."):
-
-                result = solve(
-
-                    tasks=tasks,
-
-                    fixed=fixed,
-
-                    prefs=d,
-
-                    days=days,
-
-                    mode=d["mode"],
-
-                    max_time=max_time
-
-                )
-
-            result["date"] = str(startdate)
-            result["days"] = days
-
-            d["result"] = result
-
-            persist()
-
-            status = result["status"]
-
-            if status == "OPTIMAL":
-
-                st.success(
-                    "最佳化完成，已證明取得全域最適解。"
-                )
-
-            elif status == "FEASIBLE":
-
-                st.info(
-                    "已取得可行排程，"
-                    "但尚未證明全域最適性。"
-                )
-
-            elif status == "INFEASIBLE":
-
-                st.error(
-                    "不存在符合所有硬性限制的排程。"
-                    "請檢查必要任務、固定行程及可用時間。"
-                )
-
-            elif status == "UNKNOWN":
-
-                st.warning(
-                    "求解時間內尚未取得明確結果，"
-                    "可以增加求解時間後重新嘗試。"
-                )
-
-            else:
-
-                st.error(status)
-
-        except Exception as e:
-
-            st.error(str(e))
 
 
 with tabs[8]:
