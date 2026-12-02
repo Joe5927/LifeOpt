@@ -1386,8 +1386,313 @@ with tabs[1]:
             st.info("目前沒有彈性任務")
 
 with tabs[2]:
-    st.write(d['categories']); cat=st.text_input('新分類')
-    if st.button('新增分類') and cat.strip() and cat not in d['categories']: d['categories'].append(cat); persist(); st.rerun()
+
+    st.subheader("任務分類管理")
+
+    st.caption(
+        "系統預設分類與最佳化模型相關，"
+        "因此僅允許修改或刪除自訂分類。"
+    )
+
+    # ==========================================
+    # 1. 分類統計
+    # ==========================================
+
+    system_categories = list(CATEGORIES)
+
+    custom_categories = [
+        cat for cat in d["categories"]
+        if cat not in system_categories
+    ]
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "全部分類",
+        len(d["categories"])
+    )
+
+    c2.metric(
+        "系統預設",
+        len(system_categories)
+    )
+
+    c3.metric(
+        "自訂分類",
+        len(custom_categories)
+    )
+
+    # ==========================================
+    # 2. 分類使用情況
+    # ==========================================
+
+    def category_usage(category):
+
+        return {
+
+            "固定行程": sum(
+                f.get("category") == category
+                for f in d["fixed"]
+            ),
+
+            "彈性任務": sum(
+                t.get("category") == category
+                for t in d["tasks"]
+            ),
+
+            "生活活動": sum(
+                config.get("category") == category
+                for config in d.get(
+                    "life_settings", {}
+                ).values()
+            ),
+
+            "時間偏好": sum(
+                p.get("category") == category
+                for p in d["periods"]
+            )
+
+        }
+
+    category_rows = []
+
+    for cat in d["categories"]:
+
+        category_rows.append({
+
+            "分類名稱": cat,
+
+            "分類類型": (
+                "系統預設"
+                if cat in system_categories
+                else "自訂分類"
+            ),
+
+            **category_usage(cat)
+
+        })
+
+    st.subheader("目前分類")
+
+    st.dataframe(
+        pd.DataFrame(category_rows),
+        hide_index=True,
+        width="stretch"
+    )
+
+    # ==========================================
+    # 3. 新增自訂分類
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("新增自訂分類")
+
+    with st.form("new_category_form"):
+
+        new_category = st.text_input(
+            "分類名稱"
+        )
+
+        if st.form_submit_button(
+            "新增分類",
+            type="primary"
+        ):
+
+            name = new_category.strip()
+
+            if not name:
+
+                st.error("請輸入分類名稱")
+
+            elif name in d["categories"]:
+
+                st.error("此分類已存在")
+
+            else:
+
+                d["categories"].append(name)
+
+                persist()
+
+                st.rerun()
+
+    # ==========================================
+    # 4. 自訂分類管理
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("自訂分類管理")
+
+    if custom_categories:
+
+        selected_category = st.selectbox(
+            "選擇自訂分類",
+            custom_categories
+        )
+
+        usage = category_usage(
+            selected_category
+        )
+
+        total_usage = sum(usage.values())
+
+        st.write(
+            f"目前共有 {total_usage} 筆設定"
+            "使用此分類。"
+        )
+
+        # ======================================
+        # 5. 修改分類名稱
+        # ======================================
+
+        with st.form(
+            "rename_category_form"
+        ):
+
+            rename_category = st.text_input(
+                "新的分類名稱",
+                value=selected_category
+            )
+
+            if st.form_submit_button(
+                "儲存分類修改"
+            ):
+
+                new_name = rename_category.strip()
+
+                if not new_name:
+
+                    st.error("分類名稱不可為空")
+
+                elif new_name == selected_category:
+
+                    st.info("分類名稱沒有變更")
+
+                elif new_name in d["categories"]:
+
+                    st.error("此分類名稱已存在")
+
+                else:
+
+                    # 修改分類清單
+                    index = d["categories"].index(
+                        selected_category
+                    )
+
+                    d["categories"][index] = (
+                        new_name
+                    )
+
+                    # 同步固定行程、彈性任務及偏好
+                    for kind in [
+                        "fixed",
+                        "tasks",
+                        "periods"
+                    ]:
+
+                        for item in d[kind]:
+
+                            if (
+                                item.get("category")
+                                == selected_category
+                            ):
+
+                                item["category"] = (
+                                    new_name
+                                )
+
+                    # 同步生活活動
+                    for config in d.get(
+                        "life_settings", {}
+                    ).values():
+
+                        if (
+                            config.get("category")
+                            == selected_category
+                        ):
+
+                            config["category"] = (
+                                new_name
+                            )
+
+                    persist()
+
+                    st.rerun()
+
+        # ======================================
+        # 6. 刪除自訂分類
+        # ======================================
+
+        st.markdown("**刪除分類**")
+
+        if total_usage > 0:
+
+            st.warning(
+                "此分類仍被行程、任務、生活活動"
+                "或時間偏好使用，請先修改相關設定，"
+                "才能刪除此分類。"
+            )
+
+        else:
+
+            st.caption(
+                "目前沒有任何設定使用此分類，"
+                "可以安全刪除。"
+            )
+
+        confirm_delete = st.checkbox(
+            "確認刪除此自訂分類",
+            key="confirm_delete_category"
+        )
+
+        if st.button(
+            "刪除自訂分類",
+            disabled=(
+                total_usage > 0
+                or not confirm_delete
+            )
+        ):
+
+            d["categories"].remove(
+                selected_category
+            )
+
+            persist()
+
+            st.rerun()
+
+    else:
+
+        st.info("目前尚未建立自訂分類")
+
+    # ==========================================
+    # 7. 排程模式說明
+    # ==========================================
+
+    with st.expander("分類與最佳化模型的關係"):
+
+        st.write(
+            "工作及學習：計入工作學習時間 W。"
+        )
+
+        st.write(
+            "休閒及興趣：計入休閒興趣時間 R。"
+        )
+
+        st.write(
+            "其他分類：不計入模式比例，"
+            "但仍參與排程及時間偏好最佳化。"
+        )
+
+        st.latex(r"\frac{W}{W+R}")
+
+        st.caption(
+            "自訂分類預設不計入工作學習"
+            "或休閒興趣的比例。"
+        )
+
 with tabs[3]:
     d['wake']=slot(0,tm('起床',time(d['wake']//4,d['wake']%4*15))); d['sleep']=slot(0,tm('睡覺',time(d['sleep']//4,d['sleep']%4*15))); d['free']=st.number_input('每天最低自由分鐘',0,1440,int(d['free']))
     cat=st.selectbox('偏好分類',d['categories']); a=tm('偏好開始',time(17)); b=tm('偏好結束',time(19)); weight=st.slider('重要程度',1,5,3)
