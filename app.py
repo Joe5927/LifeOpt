@@ -1694,12 +1694,745 @@ with tabs[2]:
         )
 
 with tabs[3]:
-    d['wake']=slot(0,tm('起床',time(d['wake']//4,d['wake']%4*15))); d['sleep']=slot(0,tm('睡覺',time(d['sleep']//4,d['sleep']%4*15))); d['free']=st.number_input('每天最低自由分鐘',0,1440,int(d['free']))
-    cat=st.selectbox('偏好分類',d['categories']); a=tm('偏好開始',time(17)); b=tm('偏好結束',time(19)); weight=st.slider('重要程度',1,5,3)
-    if st.button('新增偏好') and a<b: d['periods'].append(dict(category=cat,start=slot(0,a),end=slot(0,b),weight=weight)); persist()
-    st.write(d['periods'])
-    if st.button('清除偏好'): d['periods']=[]; persist(); st.rerun()
-    if st.button('儲存偏好'): persist()
+
+    st.subheader("個人生活與時間偏好")
+
+    # ==========================================
+    # 1. 輔助函式
+    # ==========================================
+
+    def pref_time_label(s):
+
+        s = int(s)
+
+        return f"{s // 4:02d}:{s % 4 * 15:02d}"
+
+
+    weight_labels = {
+        1: "輕微偏好",
+        2: "較低偏好",
+        3: "普通偏好",
+        4: "高度偏好",
+        5: "非常希望安排於此時段"
+    }
+
+    # ==========================================
+    # 2. 基本生活設定
+    # ==========================================
+
+    st.subheader("基本生活設定")
+
+    with st.form("basic_life_preferences"):
+
+        c1, c2 = st.columns(2)
+
+        wake = c1.selectbox(
+
+            "起床時間",
+
+            range(96),
+
+            index=int(d["wake"]),
+
+            format_func=pref_time_label
+
+        )
+
+        sleep = c2.selectbox(
+
+            "睡眠時間",
+
+            range(96),
+
+            index=int(d["sleep"]),
+
+            format_func=pref_time_label
+
+        )
+
+        free = st.number_input(
+
+            "每日最低自由時間（分鐘）",
+
+            min_value=0,
+
+            max_value=1440,
+
+            value=int(d["free"]),
+
+            step=15
+
+        )
+
+        if st.form_submit_button(
+            "儲存基本生活設定",
+            type="primary"
+        ):
+
+            awake_minutes = (
+                (sleep - wake) % 96
+            ) * 15
+
+            rounded_free = (
+                (int(free) + 14) // 15 * 15
+            )
+
+            if wake == sleep:
+
+                st.error(
+                    "起床與睡眠時間不可相同"
+                )
+
+            elif rounded_free > awake_minutes:
+
+                st.error(
+                    "最低自由時間不可超過清醒時間"
+                )
+
+            else:
+
+                d["wake"] = int(wake)
+
+                d["sleep"] = int(sleep)
+
+                d["free"] = int(free)
+
+                persist()
+
+                st.rerun()
+
+    # ==========================================
+    # 3. 生活時間分析
+    # ==========================================
+
+    awake_minutes = (
+        (int(d["sleep"]) - int(d["wake"])) % 96
+    ) * 15
+
+    sleep_minutes = 1440 - awake_minutes
+
+    rounded_free = (
+        (int(d["free"]) + 14) // 15 * 15
+    )
+
+    available_minutes = max(
+        0,
+        awake_minutes - rounded_free
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+
+        "每日清醒時間",
+
+        f"{awake_minutes / 60:.2f} 小時"
+
+    )
+
+    c2.metric(
+
+        "每日睡眠時間",
+
+        f"{sleep_minutes / 60:.2f} 小時"
+
+    )
+
+    c3.metric(
+
+        "每日可安排時間上限",
+
+        f"{available_minutes} 分鐘"
+
+    )
+
+    st.caption(
+        "上述可安排時間尚未扣除固定行程、"
+        "交通及每日生活活動。"
+    )
+
+    # ==========================================
+    # 4. 清醒與睡眠時間視覺化
+    # ==========================================
+
+    awake_slots = []
+
+    for t in range(96):
+
+        if d["wake"] < d["sleep"]:
+
+            awake = (
+                d["wake"] <= t < d["sleep"]
+            )
+
+        elif d["wake"] > d["sleep"]:
+
+            awake = (
+                t >= d["wake"]
+                or t < d["sleep"]
+            )
+
+        else:
+
+            awake = False
+
+        awake_slots.append(
+
+            {
+
+                "開始": t / 4,
+
+                "結束": (t + 1) / 4,
+
+                "長度": 0.25,
+
+                "狀態": (
+                    "清醒時間"
+                    if awake
+                    else "睡眠時間"
+                )
+
+            }
+
+        )
+
+    awake_df = pd.DataFrame(awake_slots)
+
+    awake_fig = px.bar(
+
+        awake_df,
+
+        x="長度",
+
+        y=["每日生活"] * len(awake_df),
+
+        base="開始",
+
+        color="狀態",
+
+        orientation="h",
+
+        color_discrete_map={
+
+            "清醒時間": "#4472C4",
+
+            "睡眠時間": "#939AA7"
+
+        }
+
+    )
+
+    awake_fig.update_layout(
+
+        height=160,
+
+        barmode="overlay",
+
+        xaxis=dict(
+
+            range=[0, 24],
+
+            tickvals=list(range(0, 25, 4)),
+
+            ticktext=[
+                f"{h:02d}:00"
+                for h in range(0, 25, 4)
+            ],
+
+            title="時間"
+
+        ),
+
+        yaxis_title=None,
+
+        legend_title=None,
+
+        margin=dict(t=10, b=10, l=10, r=10)
+
+    )
+
+    st.plotly_chart(
+        awake_fig,
+        width="stretch"
+    )
+
+    # ==========================================
+    # 5. 新增時間偏好
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("新增時間偏好")
+
+    st.caption(
+        "時間偏好屬於軟性目標，"
+        "系統會盡可能滿足，但不保證一定安排。"
+    )
+
+    with st.form("new_time_preference"):
+
+        category = st.selectbox(
+
+            "偏好類別",
+
+            d["categories"]
+
+        )
+
+        c1, c2 = st.columns(2)
+
+        early = c1.selectbox(
+
+            "偏好開始時間",
+
+            range(96),
+
+            index=32,
+
+            format_func=pref_time_label
+
+        )
+
+        late = c2.selectbox(
+
+            "偏好結束時間",
+
+            range(1, 97),
+
+            index=47,
+
+            format_func=pref_time_label
+
+        )
+
+        weight = st.slider(
+
+            "偏好權重",
+
+            1, 5, 3
+
+        )
+
+        if st.form_submit_button(
+            "新增時間偏好",
+            type="primary"
+        ):
+
+            new_period = {
+
+                "category": category,
+
+                "start": int(early),
+
+                "end": int(late),
+
+                "weight": int(weight)
+
+            }
+
+            if early >= late:
+
+                st.error(
+                    "結束時間必須晚於開始時間"
+                )
+
+            elif any(
+
+                p["category"] == category
+
+                and p["start"] < late
+
+                and early < p["end"]
+
+                for p in d["periods"]
+
+            ):
+
+                st.error(
+                    "同類別的偏好時段不可重疊"
+                )
+
+            else:
+
+                d["periods"].append(
+                    new_period
+                )
+
+                persist()
+
+                st.rerun()
+
+    # ==========================================
+    # 6. 偏好權重說明
+    # ==========================================
+
+    with st.expander("偏好權重的意義"):
+
+        st.dataframe(
+
+            pd.DataFrame({
+
+                "權重": list(
+                    weight_labels.keys()
+                ),
+
+                "意義": list(
+                    weight_labels.values()
+                )
+
+            }),
+
+            hide_index=True,
+
+            width="stretch"
+
+        )
+
+        st.latex(
+            r"P_{\mathrm{raw}}="
+            r"\sum_i\sum_t q_{it}x_{it}"
+        )
+
+        st.write(
+            "例如：120 分鐘的學習任務，"
+            "共有 8 個時間格。"
+        )
+
+        st.latex(r"8\times5=40")
+
+        st.write(
+            "若全部安排在權重 5 的時段，"
+            "便可取得 40 分的原始偏好收益。"
+        )
+
+    # ==========================================
+    # 7. 目前時間偏好資料表
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("目前時間偏好")
+
+    if d["periods"]:
+
+        pref_rows = []
+
+        for i, p in enumerate(d["periods"]):
+
+            pref_rows.append({
+
+                "編號": i + 1,
+
+                "類別": p["category"],
+
+                "開始": pref_time_label(
+                    p["start"]
+                ),
+
+                "結束": pref_time_label(
+                    p["end"]
+                ),
+
+                "權重": p["weight"],
+
+                "重要程度": weight_labels.get(
+                    p["weight"], ""
+                )
+
+            })
+
+        st.dataframe(
+
+            pd.DataFrame(pref_rows),
+
+            hide_index=True,
+
+            width="stretch"
+
+        )
+
+        # ======================================
+        # 8. 時間偏好視覺化
+        # ======================================
+
+        visual_rows = []
+
+        for p in d["periods"]:
+
+            visual_rows.append({
+
+                "類別": p["category"],
+
+                "開始": p["start"] / 4,
+
+                "長度": (
+                    p["end"] - p["start"]
+                ) / 4,
+
+                "權重": p["weight"],
+
+                "顯示文字": (
+                    f"權重 {p['weight']}"
+                )
+
+            })
+
+        visual_df = pd.DataFrame(
+            visual_rows
+        )
+
+        pref_fig = px.bar(
+
+            visual_df,
+
+            x="長度",
+
+            y="類別",
+
+            base="開始",
+
+            color="權重",
+
+            text="顯示文字",
+
+            orientation="h",
+
+            color_continuous_scale="Blues",
+
+            range_color=[1, 5]
+
+        )
+
+        pref_fig.update_layout(
+
+            barmode="overlay",
+
+            xaxis=dict(
+
+                range=[0, 24],
+
+                tickvals=list(
+                    range(0, 25, 2)
+                ),
+
+                ticktext=[
+
+                    f"{h:02d}:00"
+
+                    for h in range(0, 25, 2)
+
+                ],
+
+                title="時間"
+
+            ),
+
+            yaxis_title="任務類別",
+
+            height=max(
+
+                250,
+
+                len(
+                    visual_df["類別"].unique()
+                ) * 65 + 120
+
+            )
+
+        )
+
+        st.plotly_chart(
+
+            pref_fig,
+
+            width="stretch"
+
+        )
+
+        # ======================================
+        # 9. 修改時間偏好
+        # ======================================
+
+        st.subheader("管理時間偏好")
+
+        pref_index = st.selectbox(
+
+            "選擇要管理的偏好",
+
+            range(len(d["periods"])),
+
+            format_func=lambda i: (
+
+                f"{i + 1}. "
+
+                f"{d['periods'][i]['category']} "
+
+                f"{pref_time_label(d['periods'][i]['start'])}"
+
+                "–"
+
+                f"{pref_time_label(d['periods'][i]['end'])}"
+
+            ),
+
+            key="manage_preference_index"
+
+        )
+
+        current_pref = d["periods"][pref_index]
+
+        with st.expander("修改時間偏好"):
+
+            categories = list(dict.fromkeys(
+
+                d["categories"]
+
+                + [current_pref["category"]]
+
+            ))
+
+            with st.form(
+                f"edit_preference_{pref_index}"
+            ):
+
+                edit_category = st.selectbox(
+
+                    "偏好類別",
+
+                    categories,
+
+                    index=categories.index(
+                        current_pref["category"]
+                    )
+
+                )
+
+                c1, c2 = st.columns(2)
+
+                edit_start = c1.selectbox(
+
+                    "偏好開始時間",
+
+                    range(96),
+
+                    index=int(
+                        current_pref["start"]
+                    ),
+
+                    format_func=pref_time_label
+
+                )
+
+                edit_end = c2.selectbox(
+
+                    "偏好結束時間",
+
+                    range(1, 97),
+
+                    index=int(
+                        current_pref["end"]
+                    ) - 1,
+
+                    format_func=pref_time_label
+
+                )
+
+                edit_weight = st.slider(
+
+                    "偏好權重",
+
+                    1, 5,
+
+                    int(current_pref["weight"])
+
+                )
+
+                if st.form_submit_button(
+                    "儲存偏好修改"
+                ):
+
+                    if edit_start >= edit_end:
+
+                        st.error(
+                            "時間範圍不合法"
+                        )
+
+                    elif any(
+
+                        i != pref_index
+
+                        and p["category"]
+                        == edit_category
+
+                        and p["start"] < edit_end
+
+                        and edit_start < p["end"]
+
+                        for i, p in enumerate(
+                            d["periods"]
+                        )
+
+                    ):
+
+                        st.error(
+                            "同類別的偏好時段不可重疊"
+                        )
+
+                    else:
+
+                        d["periods"][pref_index] = {
+
+                            "category": edit_category,
+
+                            "start": int(edit_start),
+
+                            "end": int(edit_end),
+
+                            "weight": int(edit_weight)
+
+                        }
+
+                        persist()
+
+                        st.rerun()
+
+        # ======================================
+        # 10. 刪除時間偏好
+        # ======================================
+
+        if st.button("刪除所選時間偏好"):
+
+            d["periods"].pop(pref_index)
+
+            persist()
+
+            st.rerun()
+
+        # ======================================
+        # 11. 清除全部偏好
+        # ======================================
+
+        confirm_clear = st.checkbox(
+            "確認清除全部時間偏好"
+        )
+
+        if st.button(
+
+            "清除全部時間偏好",
+
+            disabled=not confirm_clear
+
+        ):
+
+            d["periods"] = []
+
+            persist()
+
+            st.rerun()
+
+    else:
+
+        st.info("目前尚未設定時間偏好")
 
 with tabs[4]:
     import json
