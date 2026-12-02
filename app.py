@@ -4,7 +4,7 @@ import plotly.express as px
 from datetime import datetime,timedelta,time
 from engine import *
 from storage import register,login,load,save
-from services import ai_task,route_minutes
+from services import ai_tasks, route_minutes
 st.set_page_config(page_title='LifeOpt',layout='wide'); st.title('LifeOpt 智慧生活排程')
 if 'user' not in st.session_state:
     email=st.text_input('電子郵件', key='login_email')
@@ -2435,113 +2435,622 @@ with tabs[3]:
         st.info("目前尚未設定時間偏好")
 
 with tabs[4]:
-    import json
 
-    key = st.text_input(
-        'Gemini API key',
-        type='password'
+    st.subheader("AI 智慧任務助理")
+
+    st.caption(
+        "使用文字或語音描述想完成的事情，"
+        "AI 將自動辨識任務、分類、時間及重要程度。"
     )
 
-    model = st.text_input(
-        '模型名稱',
-        'gemini-3.5-flash-lite'
-    )
+    # ==========================================
+    # 1. Gemini API 設定
+    # ==========================================
 
-    text = st.text_area('描述任務')
-    audio = st.audio_input('錄音')
+    with st.expander("Gemini API 設定", expanded=True):
 
-    if st.button('AI 解析'):
-        try:
-            result = ai_task(
-                key,
-                model,
-                text,
-                audio.getvalue() if audio else None
-            )
-
-            # 統一轉換為 Dictionary
-            if isinstance(result, list):
-                if len(result) == 1:
-                    result = result[0]
-                else:
-                    raise ValueError('目前僅支援單一任務')
-
-            if not isinstance(result, dict):
-                raise ValueError('AI 回傳格式錯誤')
-
-            st.session_state.draft = result
-
-            st.session_state.ai_task_json = json.dumps(
-                result,
-                ensure_ascii=False,
-                indent=4
-            )
-
-        except Exception as e:
-            st.error(str(e))
-
-    if 'draft' in st.session_state:
-
-        raw = st.text_area(
-            '確認或修改 JSON',
-            key='ai_task_json',
-            height=220
+        ai_key = st.text_input(
+            "Gemini API Key",
+            type="password",
+            key="lifeopt_ai_key"
         )
 
-        if st.button('確認加入任務'):
-            try:
-                t = json.loads(raw)
+        ai_model = st.text_input(
+            "模型名稱",
+            value="gemini-3.5-flash-lite",
+            key="lifeopt_ai_model"
+        )
 
-                # 相容包含單一任務的 List 格式
-                if isinstance(t, list):
-                    if len(t) == 1:
-                        t = t[0]
-                    else:
-                        raise ValueError('目前僅支援單一任務')
+        st.caption(
+            "API Key 僅供本次工作階段使用，"
+            "不會儲存至 LifeOpt 資料庫。"
+        )
 
-                if not isinstance(t, dict):
-                    raise ValueError('任務必須為 JSON 物件')
+    # ==========================================
+    # 2. 目前排程範圍
+    # ==========================================
 
-                # 驗證任務資料
-                if not isinstance(t.get('name'), str) or not t['name'].strip():
-                    raise ValueError('任務名稱不合法')
+    ai_end_date = startdate + timedelta(
+        days=days - 1
+    )
 
-                if type(t.get('duration')) is not int or not 0 < t['duration'] <= 10080:
-                    raise ValueError('任務時間不合法')
+    c1, c2 = st.columns(2)
 
-                if t.get('category') not in d['categories']:
-                    raise ValueError('任務分類不合法')
+    c1.metric(
+        "排程起始日期",
+        str(startdate)
+    )
 
-                if type(t.get('priority')) is not int or not 1 <= t['priority'] <= 5:
-                    raise ValueError('重要程度必須介於1至5')
+    c2.metric(
+        "排程結束日期",
+        str(ai_end_date)
+    )
 
-                if type(t.get('required')) is not bool:
-                    raise ValueError('required 格式不合法')
+    # ==========================================
+    # 3. 輸入任務描述
+    # ==========================================
 
-                if type(t.get('split')) is not bool:
-                    raise ValueError('split 格式不合法')
+    input_method = st.radio(
+        "輸入方式",
+        ["文字輸入", "語音輸入"],
+        horizontal=True,
+        key="ai_input_method"
+    )
 
-                # 加入排程限制
-                t.update(
-                    earliest=0,
-                    deadline=H
+    ai_text = ""
+    ai_audio = None
+
+    if input_method == "文字輸入":
+
+        ai_text = st.text_area(
+            "描述你想完成的任務",
+            height=160,
+            placeholder=(
+                "例如：今天早上9點到12點想花"
+                "2小時複習作業研究，"
+                "下午想運動1小時，"
+                "晚上想看2小時的電影。"
+            ),
+            key="lifeopt_ai_text"
+        )
+
+    else:
+
+        ai_audio = st.audio_input(
+            "錄製任務描述",
+            key="lifeopt_ai_audio"
+        )
+
+        ai_text = st.text_area(
+            "補充說明（選填）",
+            key="lifeopt_ai_audio_note"
+        )
+
+    # ==========================================
+    # 4. 呼叫 Gemini API
+    # ==========================================
+
+    if st.button(
+        "AI 解析任務",
+        type="primary",
+        key="lifeopt_ai_parse"
+    ):
+
+        st.session_state.pop(
+            "ai_tasks_draft",
+            None
+        )
+
+        try:
+
+            with st.spinner(
+                "Gemini 正在解析任務..."
+            ):
+
+                parsed_tasks = ai_tasks(
+
+                    key=ai_key,
+
+                    model=ai_model,
+
+                    text=ai_text,
+
+                    audio=(
+                        ai_audio.getvalue()
+                        if ai_audio is not None
+                        else None
+                    ),
+
+                    categories=d["categories"],
+
+                    start_date=startdate,
+
+                    days=days
+
                 )
 
-                # 加入任務並儲存
-                d['tasks'].append(t)
+            st.session_state.ai_tasks_draft = {
+                "tasks": parsed_tasks,
+                "start_date": str(startdate),
+                "days": days,
+                "owner": str(user)
+            }
 
-                try:
+            st.session_state.ai_draft_version = (
+                st.session_state.get(
+                    "ai_draft_version", 0
+                ) + 1
+            )
+
+        except Exception as error:
+
+            st.error(str(error))
+
+    # ==========================================
+    # 5. 時間轉換輔助函式
+    # ==========================================
+
+    def ai_time_label(s):
+
+        s = int(s)
+
+        return (
+            f"{s // 4:02d}:"
+            f"{s % 4 * 15:02d}"
+        )
+
+
+    def ai_split_slot(s, is_end=False):
+
+        s = int(s)
+
+        if (
+            is_end
+            and s > 0
+            and s % 96 == 0
+        ):
+
+            return s // 96 - 1, 96
+
+        return s // 96, s % 96
+
+
+    # ==========================================
+    # 6. AI 解析結果確認
+    # ==========================================
+
+    draft = st.session_state.get(
+        "ai_tasks_draft"
+    )
+
+    if draft is not None:
+
+        if draft.get("owner") != str(user):
+
+            st.session_state.pop(
+                "ai_tasks_draft",
+                None
+            )
+
+            draft = None
+
+        elif (
+            draft["start_date"] != str(startdate)
+            or draft["days"] != days
+        ):
+
+            st.warning(
+                "排程日期或範圍已變更，"
+                "請重新執行 AI 解析。"
+            )
+
+            st.session_state.pop(
+                "ai_tasks_draft",
+                None
+            )
+
+            draft = None
+
+    if draft is not None:
+
+        tasks_draft = draft["tasks"]
+
+        version = st.session_state.get(
+            "ai_draft_version", 0
+        )
+
+        st.divider()
+
+        st.success(
+            f"成功辨識 {len(tasks_draft)} 筆任務"
+        )
+
+        st.caption(
+            "請確認以下資料。AI 可能會暫估"
+            "未明確指定的資訊，你可以自行修改。"
+        )
+
+        c1, c2 = st.columns(2)
+
+        c1.metric(
+            "辨識任務數",
+            len(tasks_draft)
+        )
+
+        c2.metric(
+            "AI 估計總分鐘",
+            sum(
+                t["duration"]
+                for t in tasks_draft
+            )
+        )
+
+        # ======================================
+        # 7. 可編輯任務表單
+        # ======================================
+
+        edited_tasks = []
+
+        with st.form(
+            f"ai_confirm_form_{version}"
+        ):
+
+            for i, task in enumerate(
+                tasks_draft
+            ):
+
+                prefix = (
+                    f"ai_{version}_{i}"
+                )
+
+                with st.container(border=True):
+
+                    st.markdown(
+                        f"### 任務 {i + 1}"
+                    )
+
+                    selected = st.checkbox(
+                        "加入此任務",
+                        value=True,
+                        key=f"{prefix}_selected"
+                    )
+
+                    name = st.text_input(
+                        "任務名稱",
+                        value=task["name"],
+                        key=f"{prefix}_name"
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    category_options = list(
+                        d["categories"]
+                    )
+
+                    category_index = (
+                        category_options.index(
+                            task["category"]
+                        )
+                        if task["category"]
+                        in category_options
+                        else 0
+                    )
+
+                    category = c1.selectbox(
+                        "任務類別",
+                        category_options,
+                        index=category_index,
+                        key=f"{prefix}_category"
+                    )
+
+                    duration = c2.number_input(
+                        "所需分鐘",
+                        min_value=1,
+                        max_value=10080,
+                        value=int(
+                            task["duration"]
+                        ),
+                        step=15,
+                        key=f"{prefix}_duration"
+                    )
+
+                    priority = st.slider(
+                        "優先程度",
+                        1, 5,
+                        int(task["priority"]),
+                        key=f"{prefix}_priority"
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    required = c1.checkbox(
+                        "必要任務",
+                        value=task["required"],
+                        key=f"{prefix}_required"
+                    )
+
+                    split = c2.checkbox(
+                        "允許分段",
+                        value=task["split"],
+                        key=f"{prefix}_split"
+                    )
+
+                    # 原始時間格轉換
+                    # 為日期及當日時間
+
+                    early_day, early_slot = (
+                        ai_split_slot(
+                            task["earliest"]
+                        )
+                    )
+
+                    late_day, late_slot = (
+                        ai_split_slot(
+                            task["deadline"],
+                            is_end=True
+                        )
+                    )
+
+                    st.markdown(
+                        "**可安排時間範圍**"
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    start_day = c1.selectbox(
+
+                        "最早開始日期",
+
+                        range(days),
+
+                        index=early_day,
+
+                        format_func=lambda x: str(
+                            startdate
+                            + timedelta(days=x)
+                        ),
+
+                        key=f"{prefix}_start_day"
+
+                    )
+
+                    start_slot = c2.selectbox(
+
+                        "最早開始時間",
+
+                        range(96),
+
+                        index=early_slot,
+
+                        format_func=ai_time_label,
+
+                        key=f"{prefix}_start_slot"
+
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    end_day = c1.selectbox(
+
+                        "最晚完成日期",
+
+                        range(days),
+
+                        index=late_day,
+
+                        format_func=lambda x: str(
+                            startdate
+                            + timedelta(days=x)
+                        ),
+
+                        key=f"{prefix}_end_day"
+
+                    )
+
+                    end_slot = c2.selectbox(
+
+                        "最晚完成時間",
+
+                        range(1, 97),
+
+                        index=late_slot - 1,
+
+                        format_func=ai_time_label,
+
+                        key=f"{prefix}_end_slot"
+
+                    )
+
+                    earliest = (
+                        start_day * 96
+                        + start_slot
+                    )
+
+                    deadline = (
+                        end_day * 96
+                        + end_slot
+                    )
+
+                    if selected:
+
+                        edited_tasks.append({
+
+                            "name": name.strip(),
+
+                            "duration": int(
+                                duration
+                            ),
+
+                            "category": category,
+
+                            "priority": int(
+                                priority
+                            ),
+
+                            "required": required,
+
+                            "split": split,
+
+                            "earliest": earliest,
+
+                            "deadline": deadline
+
+                        })
+
+            # ==================================
+            # 8. 確認並新增任務
+            # ==================================
+
+            submitted = st.form_submit_button(
+                "確認加入所選任務",
+                type="primary"
+            )
+
+            if submitted:
+
+                errors = []
+
+                if not edited_tasks:
+
+                    errors.append(
+                        "請至少選擇一筆任務"
+                    )
+
+                for task in edited_tasks:
+
+                    name = task["name"]
+
+                    earliest = task["earliest"]
+
+                    deadline = task["deadline"]
+
+                    duration_slots = (
+                        task["duration"] + 14
+                    ) // 15
+
+                    if not name:
+
+                        errors.append(
+                            "任務名稱不可為空"
+                        )
+
+                    elif (
+                        task["category"]
+                        not in d["categories"]
+                    ):
+
+                        errors.append(
+                            f"{name}：分類不存在"
+                        )
+
+                    elif not (
+                        0 <= earliest
+                        < deadline
+                        <= H
+                    ):
+
+                        errors.append(
+                            f"{name}："
+                            "可安排時間範圍不合法"
+                        )
+
+                    elif (
+                        duration_slots
+                        > deadline - earliest
+                    ):
+
+                        errors.append(
+                            f"{name}："
+                            "所需時間超過可安排範圍"
+                        )
+
+                if errors:
+
+                    for error in errors:
+
+                        st.error(error)
+
+                else:
+
+                    d["tasks"].extend(
+                        edited_tasks
+                    )
+
                     persist()
-                except Exception:
-                    d['tasks'].pop()
-                    raise
 
-                del st.session_state.draft
+                    st.session_state.pop(
+                        "ai_tasks_draft",
+                        None
+                    )
 
-                st.rerun()
+                    st.session_state.ai_success = {
+                        "count": len(edited_tasks),
+                        "owner": str(user)
+                    }
 
-            except Exception as e:
-                st.error(f'加入任務失敗：{e}')
+                    st.rerun()
+
+        # ======================================
+        # 9. 放棄解析結果
+        # ======================================
+
+        if st.button(
+            "放棄本次解析結果",
+            key="lifeopt_ai_cancel"
+        ):
+
+            st.session_state.pop(
+                "ai_tasks_draft",
+                None
+            )
+
+            st.rerun()
+
+    # ==========================================
+    # 10. 新增成功訊息
+    # ==========================================
+
+    ai_success = st.session_state.pop(
+        "ai_success",
+        None
+    )
+
+    if (
+        ai_success is not None
+        and ai_success["owner"] == str(user)
+    ):
+
+        st.success(
+            f"已成功加入 "
+            f"{ai_success['count']} 筆彈性任務！"
+            "請至「2 行程」查看。"
+        )
+
+    # ==========================================
+    # 11. 使用說明
+    # ==========================================
+
+    with st.expander("AI 助理使用說明"):
+
+        st.markdown("""
+**支援的自然語言描述：**
+
+- 花兩個小時複習線性代數。
+- 今天下午三點到六點安排一小時運動。
+- 明天早上讀書兩小時，晚上看電影。
+- 完成作業研究報告，需要三小時，可以分段。
+- 星期五前一定要完成專題報告。
+
+**注意事項：**
+
+- AI 解析結果不會直接加入正式任務。
+- 使用者可修改任務資訊並選擇要加入的項目。
+- 指定日期必須位於目前的排程範圍內。
+- 未指定日期及時間時，可能使用整個排程範圍。
+- 所有正式任務仍由 CP-SAT 進行最佳化排程。
+- AI 不保證每次解析完全正確。
+- 文字與錄音會傳送至 Gemini API 進行解析。
+        """)
 
 with tabs[5]:
     st.caption('請手動輸入起點；定位需額外瀏覽器元件，目前未整合。')
