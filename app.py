@@ -238,11 +238,237 @@ with tabs[7]:
             result['date']=str(startdate); result['days']=days
             d['result']=result; persist(); st.write(result['status'])
         except Exception as e: st.error(str(e))
+
 with tabs[8]:
-    r=d['result']
+    r = d['result']
+
     if r:
-        st.write('求解狀態：',r['status']); st.write('起始日期：',r.get('date')); df=pd.DataFrame(r['rows'])
+        st.write('求解狀態：', r['status'])
+        st.write('起始日期：', r.get('date'))
+
+        df = pd.DataFrame(r['rows'])
+
+        # ==========================================
+        # 原有排程結果
+        # ==========================================
         if not df.empty:
-            base=datetime.fromisoformat(r['date']); df['開始']=df.start.map(lambda s:base+timedelta(minutes=int(s)*15)); df['結束']=df.end.map(lambda s:base+timedelta(minutes=int(s)*15)); df['分鐘']=(df.end-df.start)*15
-            st.plotly_chart(px.timeline(df,x_start='開始',x_end='結束',y='name',color='category'),use_container_width=True); st.dataframe(df[['name','category','開始','結束','分鐘']]); st.plotly_chart(px.pie(df.groupby('category',as_index=False)['分鐘'].sum(),names='category',values='分鐘')); st.download_button('匯出 CSV',df.to_csv(index=False).encode('utf-8-sig'),'schedule.csv')
-        st.subheader('未安排任務'); st.dataframe(pd.DataFrame(r['missing']))
+            base = datetime.fromisoformat(r['date'])
+
+            df['開始'] = df.start.map(
+                lambda s: base + timedelta(minutes=int(s)*15)
+            )
+
+            df['結束'] = df.end.map(
+                lambda s: base + timedelta(minutes=int(s)*15)
+            )
+
+            df['分鐘'] = (df.end - df.start)*15
+
+            st.plotly_chart(
+                px.timeline(
+                    df,
+                    x_start='開始',
+                    x_end='結束',
+                    y='name',
+                    color='category'
+                ),
+                width='stretch'
+            )
+
+            st.dataframe(
+                df[['name', 'category', '開始', '結束', '分鐘']]
+            )
+
+            st.plotly_chart(
+                px.pie(
+                    df.groupby('category', as_index=False)['分鐘'].sum(),
+                    names='category',
+                    values='分鐘'
+                )
+            )
+
+            st.download_button(
+                '匯出 CSV',
+                df.to_csv(index=False).encode('utf-8-sig'),
+                'schedule.csv'
+            )
+
+        st.subheader('未安排任務')
+        st.dataframe(pd.DataFrame(r['missing']))
+
+        # ==========================================
+        # 新增：數學模型診斷
+        # ==========================================
+        st.divider()
+        st.subheader('CP-SAT 數學模型診斷')
+
+        diag = r.get('diagnostics')
+
+        if diag:
+
+            # 求解器基本資訊
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+                '求解狀態',
+                r['status']
+            )
+
+            c2.metric(
+                '求解時間',
+                f"{diag['solve_time']:.3f} 秒"
+            )
+
+            c3.metric(
+                '決策變數數量',
+                diag['variable_count']
+            )
+
+            c4, c5, c6 = st.columns(3)
+
+            c4.metric(
+                '目標函數值',
+                f"{diag['objective_value']:.2f}"
+            )
+
+            c5.metric(
+                '目標函數上界',
+                f"{diag['objective_bound']:.2f}"
+            )
+
+            c6.metric(
+                '限制式數量',
+                diag['constraint_count']
+            )
+
+            # 最適差距
+            obj = diag['objective_value']
+            bound = diag['objective_bound']
+
+            gap = max(0, bound - obj)
+            relative_gap = (
+                100 * gap / max(1, abs(obj))
+            )
+
+            st.metric(
+                '相對最適差距',
+                f'{relative_gap:.2f}%'
+            )
+
+            # ======================================
+            # 排程模式分析
+            # ======================================
+            st.subheader('排程模式分析')
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+                '目前模式',
+                diag['mode']
+            )
+
+            c2.metric(
+                '目標工作學習比例',
+                f"{diag['target_ratio']}%"
+            )
+
+            actual = diag.get('actual_ratio')
+
+            c3.metric(
+                '實際工作學習比例',
+                f"{actual:.2f}%" if actual is not None else '無'
+            )
+
+            c4, c5, c6 = st.columns(3)
+
+            c4.metric(
+                '工作學習時間',
+                f"{diag['work_minutes']} 分鐘"
+            )
+
+            c5.metric(
+                '休閒興趣時間',
+                f"{diag['leisure_minutes']} 分鐘"
+            )
+
+            c6.metric(
+                '比例偏差 B',
+                diag['deviation']
+            )
+
+            # ======================================
+            # 目標函數分析
+            # ======================================
+            st.subheader('目標函數分析')
+
+            c1, c2 = st.columns(2)
+
+            c1.metric(
+                '個人偏好原始分數',
+                diag['preference_score']
+            )
+
+            c2.metric(
+                '任務完成原始分數',
+                diag['completion_score']
+            )
+
+            # ======================================
+            # 排程限制與任務分析
+            # ======================================
+            with st.expander('排程限制與任務詳細資訊'):
+
+                st.write(
+                    '排程天數：',
+                    diag['days']
+                )
+
+                st.write(
+                    '起床時間 slot：',
+                    diag['wake_slot']
+                )
+
+                st.write(
+                    '睡眠時間 slot：',
+                    diag['sleep_slot']
+                )
+
+                st.write(
+                    '最低自由時間（分鐘）：',
+                    diag['minimum_free_minutes']
+                )
+
+                st.write(
+                    '封鎖時間（分鐘）：',
+                    diag['blocked_minutes']
+                )
+
+                st.write(
+                    '每日可用任務時間（分鐘）：',
+                    diag['available_task_minutes']
+                )
+
+                st.write(
+                    '固定行程數量：',
+                    diag['fixed_count']
+                )
+
+                st.write(
+                    '偏好設定數量：',
+                    diag['preference_count']
+                )
+
+                st.dataframe(
+                    pd.DataFrame(diag['task_details'])
+                )
+
+            with st.expander('完整模型診斷 JSON'):
+                st.json(diag)
+
+        else:
+            st.info(
+                '目前尚無模型診斷資訊，請重新執行最佳化。'
+            )
+
+    else:
+        st.info('請先執行最佳化。')
