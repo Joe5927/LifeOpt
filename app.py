@@ -8087,8 +8087,3 @@ with tabs[8]:
                 ):
 
                     st.json(diag)
-
-    else:
-
-        st.info("請先執行最佳化。")
-
