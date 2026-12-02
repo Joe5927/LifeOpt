@@ -116,4 +116,54 @@ def solve(tasks,fixed,prefs,days,mode,travel=0):
         if not solver.Value(y): missing.append({'name':t['name'],'reason':'沒有足夠可行時段，或在目前目標與其他任務取捨下未入選（未單獨驗證）'}); continue
         for x,a,d in parts:
             if solver.Value(x): rows.append({'name':t['name'],'category':t['category'],'start':a,'end':a+d})
-    return {'status':solver.StatusName(status),'rows':sorted(rows,key=lambda r:r['start']),'missing':missing}
+    
+    w_value = solver.Value(W)
+    r_value = solver.Value(R)
+
+    diagnostics = {
+        'mode': mode,
+        'target_ratio': ratio,
+        'days': days,
+        'wake_slot': wake,
+        'sleep_slot': sleep,
+        'minimum_free_minutes': free,
+        'blocked_minutes': len(blocked) * SLOT,
+        'available_task_minutes': [
+            (sum(
+                s not in blocked
+                for s in range(day * 96, (day + 1) * 96)
+            ) - math.ceil(free / SLOT)) * SLOT
+            for day in range(days)
+        ],
+        'task_count': len(tasks),
+        'fixed_count': len(fixed),
+        'preference_count': len(prefs.get('periods', [])),
+        'work_minutes': w_value * SLOT,
+        'leisure_minutes': r_value * SLOT,
+        'actual_ratio': round(
+            100 * w_value / (w_value + r_value), 2
+        ) if w_value + r_value > 0 else None,
+        'deviation': solver.Value(B),
+        'preference_score': solver.Value(sum(scores)),
+        'completion_score': solver.Value(sum(benefits)),
+        'objective_value': solver.ObjectiveValue(),
+        'objective_bound': solver.BestObjectiveBound(),
+        'solve_time': solver.WallTime(),
+        'variable_count': len(m.Proto().variables),
+        'constraint_count': len(m.Proto().constraints),
+        'task_details': [
+            {
+                **t,
+                'selected': bool(solver.Value(y))
+            }
+            for t, y, parts in choices
+        ]
+    }
+
+    return {
+        'status': solver.StatusName(status),
+        'rows': sorted(rows, key=lambda r: r['start']),
+        'missing': missing,
+        'diagnostics': diagnostics
+    }
+
