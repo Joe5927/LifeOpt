@@ -53,17 +53,452 @@ def tm(label,value=time(9),key=None): return st.time_input(label,value,step=900,
 startdate=st.sidebar.date_input('排程起始日期'); days=st.sidebar.radio('範圍',[1,7],format_func=lambda x:'單日' if x==1 else '每週'); H=days*96
 names=[str(startdate+timedelta(days=i)) for i in range(days)]
 tabs=st.tabs(['1 生活事項','2 行程','3 分類','4 偏好','5 AI 助理','6 交通','7 模式','8 最佳化','9 結果'])
+
+
+# ==========================================
+# 每日生活活動設定
+# ==========================================
+
+LIFE_WINDOWS = {
+    "早餐": (6 * 4, 11 * 4),
+    "午餐": (11 * 4, 14 * 4),
+    "晚餐": (17 * 4, 21 * 4),
+    "洗澡": (18 * 4, 96),
+    "刷牙洗臉": (6 * 4, 11 * 4),
+    "洗衣服": (0, 96),
+    "運動": (0, 96),
+    "整理房間": (0, 96)
+}
+
+LIFE_CATEGORIES = {
+    "運動": "健康",
+    "洗衣服": "家務",
+    "整理房間": "家務"
+}
+
+
+def create_life_settings(defaults):
+
+    settings = {}
+
+    for name, duration in defaults.items():
+
+        early, late = LIFE_WINDOWS.get(
+            name, (0, 96)
+        )
+
+        settings[name] = {
+
+            "enabled": False,
+
+            "duration": int(duration),
+
+            "category": LIFE_CATEGORIES.get(
+                name, "生活"
+            ),
+
+            "earliest": early,
+
+            "deadline": late,
+
+            "required": True,
+
+            "split": False
+
+        }
+
+    return settings
+
+
+def slot_label(s):
+
+    s = int(s)
+
+    return f"{s // 4:02d}:{(s % 4) * 15:02d}"
+
+
+if "life_settings" not in d:
+
+    d["life_settings"] = create_life_settings(
+        d.get("defaults", DEFAULTS)
+    )
+
+    persist()
+
+
+
 with tabs[0]:
-    for n,v in list(d['defaults'].items()): d['defaults'][n]=st.number_input(n,1,1440,int(v),key='default'+n)
-    selected=st.multiselect('每天加入的生活事項',list(d['defaults']))
-    if st.button('加入所選生活事項'):
-        for day in range(days):
-            for n in selected:
-                t=dict(name=n,duration=d['defaults'][n],category='健康' if n=='運動' else '生活',priority=5,required=True,split=False,earliest=day*96,deadline=(day+1)*96)
-                if t not in d['tasks']: d['tasks'].append(t)
-        persist(); st.success('已加入')
-    if st.button('儲存生活時間'): persist()
-    if st.button('恢復預設'): d['defaults']=DEFAULTS.copy(); persist(); st.rerun()
+
+    st.subheader("每日生活活動")
+
+    st.caption(
+        "啟用後，系統會在每次最佳化時，"
+        "依照排程天數自動生成生活任務。"
+    )
+
+    life = d["life_settings"]
+
+    # ======================================
+    # 活動設定
+    # ======================================
+
+    with st.form("life_settings_form"):
+
+        updated_life = {}
+
+        for i, (name, config) in enumerate(
+            life.items()
+        ):
+
+            enabled = st.checkbox(
+
+                name,
+
+                value=config["enabled"],
+
+                key=f"life_enabled_{i}_{name}"
+
+            )
+
+            c1, c2 = st.columns(2)
+
+            duration = c1.number_input(
+
+                "所需分鐘",
+
+                min_value=1,
+
+                max_value=1440,
+
+                value=int(config["duration"]),
+
+                step=15,
+
+                key=f"life_duration_{i}_{name}"
+
+            )
+
+            categories = list(dict.fromkeys(
+                d["categories"]
+                + [config["category"]]
+            ))
+
+            category = c2.selectbox(
+
+                "活動類別",
+
+                categories,
+
+                index=categories.index(
+                    config["category"]
+                ),
+
+                key=f"life_category_{i}_{name}"
+
+            )
+
+            early, late = st.select_slider(
+
+                "可安排時間範圍",
+
+                options=list(range(97)),
+
+                value=(
+
+                    int(config["earliest"]),
+
+                    int(config["deadline"])
+
+                ),
+
+                format_func=slot_label,
+
+                key=f"life_window_{i}_{name}"
+
+            )
+
+            c1, c2 = st.columns(2)
+
+            required = c1.checkbox(
+
+                "必要活動",
+
+                value=config.get(
+                    "required", True
+                ),
+
+                key=f"life_required_{i}_{name}"
+
+            )
+
+            split = c2.checkbox(
+
+                "允許分段",
+
+                value=config.get(
+                    "split", False
+                ),
+
+                key=f"life_split_{i}_{name}"
+
+            )
+
+            updated_life[name] = {
+
+                "enabled": enabled,
+
+                "duration": int(duration),
+
+                "category": category,
+
+                "earliest": int(early),
+
+                "deadline": int(late),
+
+                "required": required,
+
+                "split": split
+
+            }
+
+            st.divider()
+
+        if st.form_submit_button(
+            "儲存生活活動設定",
+            type="primary"
+        ):
+
+            errors = []
+
+            for name, config in updated_life.items():
+
+                if not config["enabled"]:
+                    continue
+
+                available = (
+
+                    config["deadline"]
+                    - config["earliest"]
+
+                ) * 15
+
+                rounded_duration = (
+                    (config["duration"] + 14)
+                    // 15 * 15
+                )
+
+                if rounded_duration > available:
+
+                    errors.append(
+                        f"{name}的可安排時間不足"
+                    )
+
+            if errors:
+
+                for error in errors:
+                    st.error(error)
+
+            else:
+
+                d["life_settings"] = updated_life
+
+                d["defaults"] = {
+
+                    name: config["duration"]
+
+                    for name, config
+                    in updated_life.items()
+
+                }
+
+                persist()
+
+                st.success("生活活動設定已儲存")
+
+
+    # ======================================
+    # 新增自訂生活活動
+    # ======================================
+
+    st.subheader("新增自訂生活活動")
+
+    with st.form("custom_life_form"):
+
+        custom_name = st.text_input(
+            "活動名稱"
+        )
+
+        custom_duration = st.number_input(
+
+            "所需分鐘",
+
+            min_value=1,
+
+            max_value=1440,
+
+            value=30,
+
+            step=15
+
+        )
+
+        custom_category = st.selectbox(
+
+            "活動類別",
+
+            d["categories"]
+
+        )
+
+        if st.form_submit_button("新增活動"):
+
+            name = custom_name.strip()
+
+            if not name:
+
+                st.error("請輸入活動名稱")
+
+            elif name in d["life_settings"]:
+
+                st.error("活動名稱已存在")
+
+            else:
+
+                d["life_settings"][name] = {
+
+                    "enabled": True,
+
+                    "duration": int(
+                        custom_duration
+                    ),
+
+                    "category": custom_category,
+
+                    "earliest": 0,
+
+                    "deadline": 96,
+
+                    "required": True,
+
+                    "split": False
+
+                }
+
+                d["defaults"][name] = int(
+                    custom_duration
+                )
+
+                persist()
+
+                st.rerun()
+
+
+    # ======================================
+    # 刪除自訂活動
+    # ======================================
+
+    custom_names = [
+
+        name
+
+        for name in d["life_settings"]
+
+        if name not in DEFAULTS
+
+    ]
+
+    if custom_names:
+
+        delete_name = st.selectbox(
+
+            "選擇要刪除的自訂活動",
+
+            custom_names
+
+        )
+
+        if st.button("刪除自訂活動"):
+
+            d["life_settings"].pop(
+                delete_name
+            )
+
+            d["defaults"].pop(
+                delete_name, None
+            )
+
+            persist()
+
+            st.rerun()
+
+
+    # ======================================
+    # 恢復預設
+    # ======================================
+
+    if st.button("恢復生活活動預設值"):
+
+        d["defaults"] = DEFAULTS.copy()
+
+        d["life_settings"] = (
+            create_life_settings(DEFAULTS)
+        )
+
+        persist()
+
+        # 清除舊的元件狀態
+        for key in list(st.session_state):
+
+            if key.startswith("life_"):
+
+                del st.session_state[key]
+
+        st.rerun()
+
+
+    # ======================================
+    # 生活活動摘要
+    # ======================================
+
+    active_life = [
+
+        config
+
+        for config
+        in d["life_settings"].values()
+
+        if config["enabled"]
+
+    ]
+
+    daily_minutes = sum(
+
+        (config["duration"] + 14)
+        // 15 * 15
+
+        for config in active_life
+
+    )
+
+    st.subheader("生活活動摘要")
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "每日活動",
+        len(active_life)
+    )
+
+    c2.metric(
+        "每日需求時間",
+        f"{daily_minutes} 分鐘"
+    )
+
+    c3.metric(
+        "本次生成任務數",
+        len(active_life) * days
+    )
+
 with tabs[1]:
     with st.form('fixed'):
         n=st.text_input('固定行程名稱'); day=st.selectbox('日期',range(days),format_func=lambda x:names[x]); a=tm('開始'); b=tm('結束',time(10)); cat=st.selectbox('分類',d['categories']); loc=st.text_input('目的地'); repeat=st.checkbox('每週重複（依星期）'); tr=st.number_input('預留交通分鐘',0,600,0)
@@ -321,7 +756,60 @@ with tabs[7]:
 
                         ))
 
-            tasks = [dict(t) for t in d["tasks"]]
+            
+tasks = [dict(t) for t in d["tasks"]]
+
+# ==========================================
+# 自動生成每日生活任務
+# ==========================================
+
+for day in range(days):
+
+    for name, config in d.get(
+        "life_settings", {}
+    ).items():
+
+        if not config.get("enabled", False):
+            continue
+
+        tasks.append({
+
+            "name": (
+                f"{name}｜第{day + 1}天"
+            ),
+
+            "duration": config["duration"],
+
+            "category": config["category"],
+
+            "priority": 5,
+
+            "required": config.get(
+                "required", True
+            ),
+
+            "split": config.get(
+                "split", False
+            ),
+
+            "earliest": (
+
+                day * 96
+                + config["earliest"]
+
+            ),
+
+            "deadline": (
+
+                day * 96
+                + config["deadline"]
+
+            ),
+
+            "source": "daily_life"
+
+        })
+
 
             with st.spinner("正在求解最佳化模型..."):
 
