@@ -93,18 +93,116 @@ with tabs[3]:
     st.write(d['periods'])
     if st.button('清除偏好'): d['periods']=[]; persist(); st.rerun()
     if st.button('儲存偏好'): persist()
+
 with tabs[4]:
-    key=st.text_input('Gemini API key',type='password'); model=st.text_input('模型名稱','gemini-2.5-flash'); text=st.text_area('描述任務'); audio=st.audio_input('錄音')
+    import json
+
+    key = st.text_input(
+        'Gemini API key',
+        type='password'
+    )
+
+    model = st.text_input(
+        '模型名稱',
+        'gemini-3.5-flash-lite'
+    )
+
+    text = st.text_area('描述任務')
+    audio = st.audio_input('錄音')
+
     if st.button('AI 解析'):
-        try: st.session_state.draft=ai_task(key,model,text,audio.getvalue() if audio else None)
-        except Exception as e: st.error(str(e))
+        try:
+            result = ai_task(
+                key,
+                model,
+                text,
+                audio.getvalue() if audio else None
+            )
+
+            # 統一轉換為 Dictionary
+            if isinstance(result, list):
+                if len(result) == 1:
+                    result = result[0]
+                else:
+                    raise ValueError('目前僅支援單一任務')
+
+            if not isinstance(result, dict):
+                raise ValueError('AI 回傳格式錯誤')
+
+            st.session_state.draft = result
+
+            st.session_state.ai_task_json = json.dumps(
+                result,
+                ensure_ascii=False,
+                indent=4
+            )
+
+        except Exception as e:
+            st.error(str(e))
+
     if 'draft' in st.session_state:
-        raw=st.text_area('確認或修改 JSON',str(__import__('json').dumps(st.session_state.draft,ensure_ascii=False)))
+
+        raw = st.text_area(
+            '確認或修改 JSON',
+            key='ai_task_json',
+            height=220
+        )
+
         if st.button('確認加入任務'):
             try:
-                t=__import__('json').loads(raw); assert isinstance(t['name'],str) and t['name'] and type(t['duration']) is int and 0<t['duration']<=10080 and t['category'] in d['categories'] and type(t['priority']) is int and 1<=t['priority']<=5 and type(t['required']) is bool and type(t['split']) is bool
-                t.update(earliest=0,deadline=H); d['tasks'].append(t); persist(); del st.session_state.draft; st.rerun()
-            except Exception: st.error('任務格式不合法')
+                t = json.loads(raw)
+
+                # 相容包含單一任務的 List 格式
+                if isinstance(t, list):
+                    if len(t) == 1:
+                        t = t[0]
+                    else:
+                        raise ValueError('目前僅支援單一任務')
+
+                if not isinstance(t, dict):
+                    raise ValueError('任務必須為 JSON 物件')
+
+                # 驗證任務資料
+                if not isinstance(t.get('name'), str) or not t['name'].strip():
+                    raise ValueError('任務名稱不合法')
+
+                if type(t.get('duration')) is not int or not 0 < t['duration'] <= 10080:
+                    raise ValueError('任務時間不合法')
+
+                if t.get('category') not in d['categories']:
+                    raise ValueError('任務分類不合法')
+
+                if type(t.get('priority')) is not int or not 1 <= t['priority'] <= 5:
+                    raise ValueError('重要程度必須介於1至5')
+
+                if type(t.get('required')) is not bool:
+                    raise ValueError('required 格式不合法')
+
+                if type(t.get('split')) is not bool:
+                    raise ValueError('split 格式不合法')
+
+                # 加入排程限制
+                t.update(
+                    earliest=0,
+                    deadline=H
+                )
+
+                # 加入任務並儲存
+                d['tasks'].append(t)
+
+                try:
+                    persist()
+                except Exception:
+                    d['tasks'].pop()
+                    raise
+
+                del st.session_state.draft
+
+                st.rerun()
+
+            except Exception as e:
+                st.error(f'加入任務失敗：{e}')
+
 with tabs[5]:
     st.caption('請手動輸入起點；定位需額外瀏覽器元件，目前未整合。')
     origin=st.text_input('起點'); dest=st.text_input('目的地'); mode=st.selectbox('交通方式',['DRIVE','WALK','BICYCLE','TRANSIT']); key=st.text_input('Routes API key',type='password'); minutes=st.number_input('手動交通分鐘',0,600,30)
