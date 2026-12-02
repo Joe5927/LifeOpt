@@ -60,7 +60,56 @@ def solve(tasks,fixed,prefs,days,mode,travel=0):
     # Integer-scaled normalized weighted objective (60/30/10).
     pmax=max(1,H*sum(p['weight'] for p in prefs.get('periods',[]))); cmax=max(1,sum(t['priority'] for t in tasks))
     m.Maximize(round(600000/pmax)*sum(scores)+round(300000/cmax)*sum(benefits)-max(1,round(100000/(100*H)))*B)
-    solver=cp_model.CpSolver(); solver.parameters.max_time_in_seconds=15; status=solver.Solve(m)
+    
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 15
+    status = solver.Solve(m)
+
+    print("========== LifeOpt 模型診斷 ==========")
+    print("排程天數：", days)
+    print("排程模式：", mode)
+    print("目標比例：", ratio)
+    print("起床時間 slot：", wake)
+    print("睡眠時間 slot：", sleep)
+    print("最低自由時間（分鐘）：", free)
+    print("封鎖時間（分鐘）：", len(blocked) * SLOT)
+    print("偏好設定：", prefs.get('periods', []))
+    print("固定行程數量：", len(fixed))
+    print("任務數量：", len(tasks))
+
+    for t in tasks:
+        print(
+            t['name'],
+            "分類：", t['category'],
+            "時間：", t['duration'],
+            "優先度：", t['priority'],
+            "必要：", t.get('required'),
+            "分段：", t.get('split'),
+            "最早：", t.get('earliest', 0),
+            "截止：", t.get('deadline', H)
+        )
+
+    print("求解狀態：", solver.StatusName(status))
+    print("求解時間：", solver.WallTime())
+    print("模型變數數量：", len(m.Proto().variables))
+
+    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        w_value = solver.Value(W)
+        r_value = solver.Value(R)
+
+        print("工作學習分鐘：", w_value * SLOT)
+        print("休閒興趣分鐘：", r_value * SLOT)
+        print("比例偏差 B：", solver.Value(B))
+        print("偏好分數：", solver.Value(sum(scores)))
+        print("任務完成分數：", solver.Value(sum(benefits)))
+        print("目標函數值：", solver.ObjectiveValue())
+        print("目標函數上界：", solver.BestObjectiveBound())
+
+        for t, y, parts in choices:
+            print(t['name'], "已安排" if solver.Value(y) else "未安排")
+
+    print("=====================================")
+
     if status not in (cp_model.OPTIMAL,cp_model.FEASIBLE): return {'status':solver.StatusName(status),'rows':[],'missing':[]}
     missing=[]
     for t,y,parts in choices:
