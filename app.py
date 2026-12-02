@@ -3885,8 +3885,601 @@ with tabs[5]:
         """)
 
 with tabs[6]:
-    d['mode']=st.radio('模式',list(MODES),index=list(MODES).index(d['mode'])); st.write('工作學習目標比例',MODES[d['mode']],'%')
-    if st.button('儲存模式'): persist(); st.success('已儲存模式')
+
+    st.subheader("排程模式管理")
+
+    st.caption(
+        "依據目前的生活需求，"
+        "設定工作學習與休閒興趣的目標時間比例。"
+    )
+
+    # ==========================================
+    # 1. 模式基本設定
+    # ==========================================
+
+    mode_descriptions = {
+        "工作": "適合考試準備、工作期限及高生產力需求。",
+        "平衡": "兼顧工作學習與休閒興趣。",
+        "自由": "適合假日、休息及個人興趣發展。"
+    }
+
+    mode_icons = {
+        "工作": "💼",
+        "平衡": "⚖️",
+        "自由": "🌿"
+    }
+
+    # ==========================================
+    # 2. 三種模式介紹
+    # ==========================================
+
+    st.subheader("排程模式介紹")
+
+    mode_columns = st.columns(3)
+
+    for col, mode_name in zip(
+        mode_columns,
+        MODES.keys()
+    ):
+
+        with col:
+
+            with st.container(border=True):
+
+                target = MODES[mode_name]
+
+                st.markdown(
+                    f"### {mode_icons[mode_name]} "
+                    f"{mode_name}模式"
+                )
+
+                st.metric(
+                    "工作學習比例",
+                    f"{target}%"
+                )
+
+                st.write(
+                    f"休閒興趣比例：{100-target}%"
+                )
+
+                st.progress(target / 100)
+
+                st.caption(
+                    mode_descriptions[mode_name]
+                )
+
+    # ==========================================
+    # 3. 選擇及儲存模式
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("選擇排程模式")
+
+    st.info(
+        f"目前已儲存模式：{d['mode']}模式"
+    )
+
+    with st.form("schedule_mode_form"):
+
+        selected_mode = st.radio(
+
+            "選擇適合你的排程模式",
+
+            list(MODES.keys()),
+
+            index=list(MODES.keys()).index(
+                d["mode"]
+            ),
+
+            format_func=lambda m: (
+                f"{mode_icons[m]} {m}模式"
+                f"｜{MODES[m]}：{100-MODES[m]}"
+            )
+
+        )
+
+        if st.form_submit_button(
+            "儲存排程模式",
+            type="primary"
+        ):
+
+            d["mode"] = selected_mode
+
+            persist()
+
+            st.rerun()
+
+    target_ratio = MODES[d["mode"]]
+
+    # ==========================================
+    # 4. 目前目標比例視覺化
+    # ==========================================
+
+    st.subheader("目前模式的目標比例")
+
+    target_df = pd.DataFrame({
+
+        "類別": [
+            "工作與學習",
+            "休閒與興趣"
+        ],
+
+        "比例": [
+            target_ratio,
+            100 - target_ratio
+        ]
+
+    })
+
+    target_fig = px.pie(
+
+        target_df,
+
+        names="類別",
+
+        values="比例",
+
+        color="類別",
+
+        hole=0.65,
+
+        color_discrete_map={
+
+            "工作與學習": "#4472C4",
+
+            "休閒與興趣": "#299B80"
+
+        }
+
+    )
+
+    target_fig.update_traces(
+
+        textposition="inside",
+
+        textinfo="percent+label",
+
+        sort=False
+
+    )
+
+    target_fig.update_layout(
+
+        height=300,
+
+        legend_title=None,
+
+        margin=dict(
+            t=20,
+            b=20,
+            l=20,
+            r=20
+        ),
+
+        annotations=[{
+
+            "text": f"{d['mode']}模式",
+
+            "x": 0.5,
+
+            "y": 0.5,
+
+            "font_size": 20,
+
+            "showarrow": False
+
+        }]
+
+    )
+
+    st.plotly_chart(
+
+        target_fig,
+
+        width="stretch"
+
+    )
+
+    # ==========================================
+    # 5. 目前彈性任務需求分析
+    # ==========================================
+
+    st.divider()
+
+    st.subheader("目前任務時間需求")
+
+    st.caption(
+        "以下統計僅包含正式彈性任務，"
+        "並以 15 分鐘時間格向上取整。"
+        "這是尚未執行最佳化的需求比例，"
+        "並非最終排程結果。"
+    )
+
+    work_minutes = 0
+
+    leisure_minutes = 0
+
+    other_minutes = 0
+
+    work_required = 0
+
+    leisure_required = 0
+
+    mode_task_rows = []
+
+    for task in d["tasks"]:
+
+        duration = (
+
+            (int(task["duration"]) + 14)
+
+            // 15 * 15
+
+        )
+
+        category = task["category"]
+
+        required = task.get(
+            "required", False
+        )
+
+        if category in ["工作", "學習"]:
+
+            work_minutes += duration
+
+            group = "工作與學習"
+
+            if required:
+
+                work_required += duration
+
+        elif category in ["休閒", "興趣"]:
+
+            leisure_minutes += duration
+
+            group = "休閒與興趣"
+
+            if required:
+
+                leisure_required += duration
+
+        else:
+
+            other_minutes += duration
+
+            group = "其他類別"
+
+        mode_task_rows.append({
+
+            "任務名稱": task["name"],
+
+            "任務分類": category,
+
+            "模式歸類": group,
+
+            "原始分鐘": task["duration"],
+
+            "模型分鐘": duration,
+
+            "必要任務": (
+                "是" if required else "否"
+            )
+
+        })
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+
+        "工作學習需求",
+
+        f"{work_minutes} 分鐘"
+
+    )
+
+    c2.metric(
+
+        "休閒興趣需求",
+
+        f"{leisure_minutes} 分鐘"
+
+    )
+
+    c3.metric(
+
+        "其他任務需求",
+
+        f"{other_minutes} 分鐘"
+
+    )
+
+    # ==========================================
+    # 6. 需求比例與目標比較
+    # ==========================================
+
+    total_mode_minutes = (
+
+        work_minutes + leisure_minutes
+
+    )
+
+    if total_mode_minutes > 0:
+
+        actual_ratio = (
+
+            work_minutes
+
+            / total_mode_minutes
+
+            * 100
+
+        )
+
+        ratio_gap = abs(
+
+            actual_ratio - target_ratio
+
+        )
+
+        compare_df = pd.DataFrame({
+
+            "比例類型": [
+
+                "模式目標",
+
+                "目前任務需求"
+
+            ],
+
+            "工作與學習": [
+
+                target_ratio,
+
+                actual_ratio
+
+            ],
+
+            "休閒與興趣": [
+
+                100 - target_ratio,
+
+                100 - actual_ratio
+
+            ]
+
+        })
+
+        compare_long = compare_df.melt(
+
+            id_vars="比例類型",
+
+            var_name="類別",
+
+            value_name="比例"
+
+        )
+
+        compare_fig = px.bar(
+
+            compare_long,
+
+            x="比例",
+
+            y="比例類型",
+
+            color="類別",
+
+            orientation="h",
+
+            text_auto=".1f",
+
+            color_discrete_map={
+
+                "工作與學習": "#4472C4",
+
+                "休閒與興趣": "#299B80"
+
+            }
+
+        )
+
+        compare_fig.update_layout(
+
+            barmode="stack",
+
+            height=240,
+
+            xaxis=dict(
+
+                range=[0, 100],
+
+                ticksuffix="%",
+
+                title="時間比例"
+
+            ),
+
+            yaxis_title=None,
+
+            legend_title=None,
+
+            margin=dict(
+                t=20,
+                b=20,
+                l=20,
+                r=20
+            )
+
+        )
+
+        st.plotly_chart(
+
+            compare_fig,
+
+            width="stretch"
+
+        )
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+
+            "目標工作學習比例",
+
+            f"{target_ratio}%"
+
+        )
+
+        c2.metric(
+
+            "目前工作學習需求比例",
+
+            f"{actual_ratio:.2f}%"
+
+        )
+
+        c3.metric(
+
+            "需求與目標差距",
+
+            f"{ratio_gap:.2f} 個百分點"
+
+        )
+
+        if work_minutes == 0 or leisure_minutes == 0:
+
+            st.info(
+                "目前缺少其中一類模式任務。"
+                "CP-SAT v2.1 不會對此情況施加"
+                "模式比例偏差懲罰。"
+            )
+
+        else:
+
+            st.caption(
+                "最佳化模型會綜合任務完成、"
+                "個人偏好、模式比例及分段懲罰，"
+                "決定最後的任務選擇與時間安排。"
+            )
+
+    else:
+
+        st.info(
+            "目前沒有工作、學習、休閒"
+            "或興趣類別的彈性任務。"
+        )
+
+    # ==========================================
+    # 7. 必要任務分析
+    # ==========================================
+
+    st.subheader("必要任務時間需求")
+
+    c1, c2 = st.columns(2)
+
+    c1.metric(
+
+        "必要工作學習",
+
+        f"{work_required} 分鐘"
+
+    )
+
+    c2.metric(
+
+        "必要休閒興趣",
+
+        f"{leisure_required} 分鐘"
+
+    )
+
+    st.caption(
+        "必要任務必須完成。"
+        "若所有限制無法同時滿足，模型可能無解；"
+        "系統不會為了達成模式比例而捨棄必要任務。"
+    )
+
+    # ==========================================
+    # 8. 任務分類明細
+    # ==========================================
+
+    with st.expander("查看任務需求明細"):
+
+        if mode_task_rows:
+
+            st.dataframe(
+
+                pd.DataFrame(mode_task_rows),
+
+                hide_index=True,
+
+                width="stretch"
+
+            )
+
+        else:
+
+            st.info("目前沒有彈性任務")
+
+    # ==========================================
+    # 9. 數學模型說明
+    # ==========================================
+
+    st.divider()
+
+    with st.expander("排程模式的數學模型"):
+
+        st.write(
+            "令 W 為被安排的工作學習時間，"
+            "R 為被安排的休閒興趣時間。"
+        )
+
+        st.latex(
+            r"W=\sum_{i\in I_W}d_i y_i"
+        )
+
+        st.latex(
+            r"R=\sum_{i\in I_R}d_i y_i"
+        )
+
+        st.write("實際工作學習比例：")
+
+        st.latex(
+            r"\frac{W}{W+R}"
+        )
+
+        st.write("目前模式的目標比例：")
+
+        st.latex(
+            rf"\rho={target_ratio / 100:.2f}"
+        )
+
+        st.write("CP-SAT 整數化模式偏差：")
+
+        st.latex(
+            r"D=\left|"
+            r"\left\lfloor"
+            r"\frac{1000W}{W+R}"
+            r"\right\rfloor"
+            r"-1000\rho"
+            r"\right|"
+        )
+
+        st.caption(
+            "上述偏差公式適用於原始任務同時包含"
+            "兩類模式任務，且 W+R>0 的情況。"
+        )
+
+        st.markdown("""
+**模型特殊情況：**
+
+- 原始任務缺少其中一類時，模式偏差設為 0。
+- 原始任務包含兩類，但皆未被選入時，模式偏差設為 1000。
+- 固定行程、交通及其他類別不計入 W 或 R。
+- 排程模式屬於軟性最佳化目標，而非硬性限制。
+- 修改排程模式後，需要重新執行最佳化。
+        """)
 
 with tabs[7]:
 
