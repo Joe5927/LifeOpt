@@ -1,3 +1,4 @@
+import math
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -3053,15 +3054,836 @@ with tabs[4]:
         """)
 
 with tabs[5]:
-    st.caption('請手動輸入起點；定位需額外瀏覽器元件，目前未整合。')
-    origin=st.text_input('起點'); dest=st.text_input('目的地'); mode=st.selectbox('交通方式',['DRIVE','WALK','BICYCLE','TRANSIT']); key=st.text_input('Routes API key',type='password'); minutes=st.number_input('手動交通分鐘',0,600,30)
-    if st.button('API 估算'):
-        try: st.session_state.route=route_minutes(key,origin,dest,mode)
-        except Exception as e: st.error(str(e))
-    if 'route' in st.session_state: st.write('API 估計分鐘：',st.session_state.route)
-    if d['fixed']:
-        idx=st.selectbox('套用至固定行程',range(len(d['fixed'])),format_func=lambda i:d['fixed'][i]['name']); use=st.checkbox('使用 API 估計值')
-        if st.button('儲存交通時間'): d['fixed'][idx]['travel']=st.session_state.get('route',minutes) if use else minutes; persist()
+
+    st.subheader("交通時間管理")
+
+    st.caption(
+        "設定前往固定行程所需的交通時間。"
+        "可手動輸入，或使用 Google Routes API 估算。"
+    )
+
+    # ==========================================
+    # 1. 輔助函式
+    # ==========================================
+
+    def traffic_time_label(s):
+
+        s = int(s)
+
+        return f"{s // 4:02d}:{s % 4 * 15:02d}"
+
+
+    def traffic_slots(minutes):
+
+        return (int(minutes) + 14) // 15
+
+
+    traffic_modes = {
+
+        "開車": "DRIVE",
+
+        "步行": "WALK",
+
+        "自行車": "BICYCLE",
+
+        "大眾運輸": "TRANSIT"
+
+    }
+
+    # ==========================================
+    # 2. 交通時間統計
+    # ==========================================
+
+    fixed_count = len(d["fixed"])
+
+    travel_count = sum(
+
+        int(f.get("travel", 0)) > 0
+
+        for f in d["fixed"]
+
+    )
+
+    total_travel = sum(
+
+        traffic_slots(f.get("travel", 0)) * 15
+
+        for f in d["fixed"]
+
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "固定行程數量",
+        fixed_count
+    )
+
+    c2.metric(
+        "已設定交通的行程",
+        travel_count
+    )
+
+    c3.metric(
+        "交通保留時間合計",
+        f"{total_travel} 分鐘"
+    )
+
+    st.caption(
+        "上述統計以已儲存的固定行程設定為單位，"
+        "尚未展開每週重複行程。"
+    )
+
+    # ==========================================
+    # 3. 固定行程交通資料表
+    # ==========================================
+
+    st.subheader("目前交通設定")
+
+    if not d["fixed"]:
+
+        st.info(
+            "目前沒有固定行程，"
+            "請先至「2 行程」新增固定行程。"
+        )
+
+    else:
+
+        traffic_rows = []
+
+        for f in d["fixed"]:
+
+            original_minutes = int(
+                f.get("travel", 0)
+            )
+
+            reserved_minutes = (
+                traffic_slots(original_minutes) * 15
+            )
+
+            traffic_rows.append({
+
+                "行程名稱": f["name"],
+
+                "日期": f.get("date", ""),
+
+                "開始時間": traffic_time_label(
+                    f["start"] % 96
+                ),
+
+                "地點": f.get("location", ""),
+
+                "交通分鐘": original_minutes,
+
+                "模型保留分鐘": reserved_minutes,
+
+                "每週重複": (
+                    "是"
+                    if f.get("repeat", False)
+                    else "否"
+                )
+
+            })
+
+        st.dataframe(
+
+            pd.DataFrame(traffic_rows),
+
+            hide_index=True,
+
+            width="stretch"
+
+        )
+
+        # ======================================
+        # 4. 選擇固定行程
+        # ======================================
+
+        st.divider()
+
+        st.subheader("設定行程交通時間")
+
+        traffic_index = st.selectbox(
+
+            "選擇固定行程",
+
+            range(len(d["fixed"])),
+
+            format_func=lambda i: (
+
+                f"{d['fixed'][i]['name']}"
+
+                f"｜{d['fixed'][i].get('date', '')}"
+
+                f"｜{traffic_time_label(d['fixed'][i]['start'] % 96)}"
+
+            ),
+
+            key="traffic_fixed_index"
+
+        )
+
+        selected_fixed = d["fixed"][
+            traffic_index
+        ]
+
+        current_travel = int(
+            selected_fixed.get("travel", 0)
+        )
+
+        event_start = (
+            selected_fixed["start"] % 96
+        )
+
+        event_duration = (
+
+            selected_fixed["end"]
+
+            - selected_fixed["start"]
+
+        )
+
+        event_end = event_start + event_duration
+
+        event_identity = (
+
+            str(user),
+
+            traffic_index,
+
+            selected_fixed["name"],
+
+            selected_fixed.get("date", ""),
+
+            selected_fixed["start"],
+
+            selected_fixed["end"],
+
+            selected_fixed.get("location", "")
+
+        )
+
+        # 切換行程時，重新建立相關輸入欄位
+
+        if (
+            st.session_state.get("traffic_event_identity")
+            != event_identity
+        ):
+
+            st.session_state.traffic_event_identity = (
+                event_identity
+            )
+
+            st.session_state.pop(
+                "traffic_api_result", None
+            )
+
+            st.session_state.pop(
+                "traffic_manual_minutes", None
+            )
+
+            st.session_state.pop(
+                "traffic_destination", None
+            )
+
+            st.session_state.pop(
+                "traffic_source", None
+            )
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+
+            "行程開始",
+
+            traffic_time_label(event_start)
+
+        )
+
+        c2.metric(
+
+            "行程結束",
+
+            traffic_time_label(event_end)
+
+        )
+
+        c3.metric(
+
+            "目前交通時間",
+
+            f"{current_travel} 分鐘"
+
+        )
+
+        st.write(
+
+            "行程地點：",
+
+            selected_fixed.get("location")
+            or "尚未設定"
+
+        )
+
+        # ======================================
+        # 5. 選擇交通時間來源
+        # ======================================
+
+        traffic_source = st.radio(
+
+            "交通時間設定方式",
+
+            ["手動輸入", "Google Routes API"],
+
+            horizontal=True,
+
+            key="traffic_source"
+
+        )
+
+        proposed_minutes = None
+
+        # ======================================
+        # 6. 手動輸入交通時間
+        # ======================================
+
+        if traffic_source == "手動輸入":
+
+            proposed_minutes = st.number_input(
+
+                "所需交通時間（分鐘）",
+
+                min_value=0,
+
+                max_value=max(
+                    600, current_travel
+                ),
+
+                value=current_travel,
+
+                step=1,
+
+                key="traffic_manual_minutes"
+
+            )
+
+            st.caption(
+                "設定為 0 分鐘，代表此行程"
+                "不需要額外保留交通時間。"
+            )
+
+        # ======================================
+        # 7. Google Routes API
+        # ======================================
+
+        else:
+
+            st.caption(
+                "Google Routes API 可能需要啟用"
+                "Google Cloud 帳單及相關服務。"
+            )
+
+            route_key = st.text_input(
+
+                "Google Routes API Key",
+
+                type="password",
+
+                key="lifeopt_route_key"
+
+            )
+
+            origin = st.text_input(
+
+                "出發地",
+
+                placeholder="例如：台北車站",
+
+                key="traffic_origin"
+
+            )
+
+            destination = st.text_input(
+
+                "目的地",
+
+                value=selected_fixed.get(
+                    "location", ""
+                ) or "",
+
+                key="traffic_destination"
+
+            )
+
+            traffic_mode_name = st.selectbox(
+
+                "交通方式",
+
+                list(traffic_modes.keys()),
+
+                key="traffic_mode_name"
+
+            )
+
+            traffic_mode = traffic_modes[
+                traffic_mode_name
+            ]
+
+            route_signature = (
+
+                event_identity,
+
+                origin.strip(),
+
+                destination.strip(),
+
+                traffic_mode
+
+            )
+
+            # ==================================
+            # API 估算
+            # ==================================
+
+            if st.button(
+
+                "API 估算交通時間",
+
+                type="primary"
+
+            ):
+
+                # 避免失敗時沿用上次結果
+
+                st.session_state.pop(
+                    "traffic_api_result", None
+                )
+
+                if not route_key.strip():
+
+                    st.error(
+                        "請輸入 Routes API Key"
+                    )
+
+                elif (
+                    not origin.strip()
+                    or not destination.strip()
+                ):
+
+                    st.error(
+                        "請輸入完整的出發地及目的地"
+                    )
+
+                else:
+
+                    try:
+
+                        with st.spinner(
+                            "正在估算交通時間..."
+                        ):
+
+                            estimated_minutes = (
+                                route_minutes(
+
+                                    route_key.strip(),
+
+                                    origin.strip(),
+
+                                    destination.strip(),
+
+                                    traffic_mode
+
+                                )
+                            )
+
+                        if (
+                            type(estimated_minutes) is not int
+                            or estimated_minutes < 0
+                        ):
+
+                            st.error(
+                                "API 回傳的交通時間不合法"
+                            )
+
+                        else:
+
+                            st.session_state.traffic_api_result = {
+
+                                "signature": route_signature,
+
+                                "minutes": estimated_minutes
+
+                            }
+
+                    except Exception:
+
+                        st.error(
+                            "交通時間估算失敗。"
+                            "請確認 API Key、服務權限、"
+                            "帳單設定及路線資訊。"
+                        )
+
+            # ==================================
+            # 驗證估算結果是否仍適用
+            # ==================================
+
+            route_result = st.session_state.get(
+                "traffic_api_result"
+            )
+
+            if route_result is not None:
+
+                if (
+                    route_result["signature"]
+                    == route_signature
+                ):
+
+                    proposed_minutes = (
+                        route_result["minutes"]
+                    )
+
+                    st.success(
+                        f"API 估計交通時間："
+                        f"{proposed_minutes} 分鐘"
+                    )
+
+                else:
+
+                    st.session_state.pop(
+                        "traffic_api_result", None
+                    )
+
+                    st.warning(
+                        "路線設定已變更，"
+                        "請重新執行 API 估算。"
+                    )
+
+        # ======================================
+        # 8. 模型交通時間轉換
+        # ======================================
+
+        if proposed_minutes is not None:
+
+            proposed_minutes = int(
+                proposed_minutes
+            )
+
+            reserved_slots = traffic_slots(
+                proposed_minutes
+            )
+
+            reserved_minutes = (
+                reserved_slots * 15
+            )
+
+            travel_start = (
+
+                event_start
+
+                - reserved_slots
+
+            )
+
+            st.divider()
+
+            st.subheader("交通時間預覽")
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+
+                "原本交通時間",
+
+                f"{current_travel} 分鐘"
+
+            )
+
+            c2.metric(
+
+                "新交通時間",
+
+                f"{proposed_minutes} 分鐘",
+
+                delta=(
+                    f"{proposed_minutes - current_travel:+d}"
+                    " 分鐘"
+                ),
+
+                delta_color="off"
+
+            )
+
+            c3.metric(
+
+                "模型實際保留時間",
+
+                f"{reserved_minutes} 分鐘"
+
+            )
+
+            st.caption(
+                "CP-SAT 使用 15 分鐘時間格，"
+                "交通時間會向上取整。"
+            )
+
+            st.latex(
+
+                rf"\left\lceil"
+                rf"\frac{{{proposed_minutes}}}{{15}}"
+                rf"\right\rceil"
+                rf"\times15"
+                rf"={reserved_minutes}"
+
+            )
+
+            # ==================================
+            # 9. 跨日交通檢查
+            # ==================================
+
+            if travel_start < 0:
+
+                st.warning(
+                    "交通時間可能需要從前一天開始。"
+                    "目前無法保證跨日前的交通"
+                    "會完整包含於排程範圍內。"
+                    "請確認實際排程結果。"
+                )
+
+            # ==================================
+            # 10. 交通與固定行程時間軸
+            # ==================================
+
+            preview_rows = []
+
+            if reserved_minutes > 0:
+
+                preview_rows.append({
+
+                    "名稱": "前往行程",
+
+                    "開始": travel_start / 4,
+
+                    "長度": reserved_slots / 4,
+
+                    "類型": "交通",
+
+                    "顯示文字": (
+                        f"交通 {reserved_minutes} 分鐘"
+                    )
+
+                })
+
+            preview_rows.append({
+
+                "名稱": selected_fixed["name"],
+
+                "開始": event_start / 4,
+
+                "長度": event_duration / 4,
+
+                "類型": "固定行程",
+
+                "顯示文字": selected_fixed["name"]
+
+            })
+
+            preview_df = pd.DataFrame(
+                preview_rows
+            )
+
+            traffic_fig = px.bar(
+
+                preview_df,
+
+                x="長度",
+
+                y=["排程預覽"] * len(preview_df),
+
+                base="開始",
+
+                color="類型",
+
+                text="顯示文字",
+
+                orientation="h",
+
+                color_discrete_map={
+
+                    "交通": "#E69A9A",
+
+                    "固定行程": "#4472C4"
+
+                }
+
+            )
+
+            tick_start = min(
+
+                0,
+
+                math.floor(travel_start / 4)
+
+            )
+
+            tick_end = max(
+
+                24,
+
+                math.ceil(event_end / 4)
+
+            )
+
+            tick_hours = sorted(set(
+
+                list(
+                    range(tick_start, tick_end + 1, 2)
+                )
+
+                + [tick_end]
+
+            ))
+
+            traffic_fig.update_layout(
+
+                barmode="overlay",
+
+                height=220,
+
+                xaxis=dict(
+
+                    range=[tick_start, tick_end],
+
+                    tickvals=tick_hours,
+
+                    ticktext=[
+
+                        (
+                            f"前日 {h % 24:02d}:00"
+                            if h < 0
+                            else f"{h:02d}:00"
+                        )
+
+                        for h in tick_hours
+
+                    ],
+
+                    title="時間"
+
+                ),
+
+                yaxis_title=None,
+
+                legend_title=None,
+
+                margin=dict(
+                    t=20,
+                    b=20,
+                    l=20,
+                    r=20
+                )
+
+            )
+
+            st.plotly_chart(
+
+                traffic_fig,
+
+                width="stretch"
+
+            )
+
+            if travel_start >= 0:
+
+                st.write(
+
+                    "預計出發時間：",
+
+                    traffic_time_label(
+                        travel_start
+                    )
+
+                )
+
+            st.write(
+
+                "固定行程開始時間：",
+
+                traffic_time_label(
+                    event_start
+                )
+
+            )
+
+            # ==================================
+            # 11. 儲存交通時間
+            # ==================================
+
+            if st.button(
+
+                "儲存交通時間",
+
+                type="primary",
+
+                key="save_traffic_minutes"
+
+            ):
+
+                d["fixed"][traffic_index]["travel"] = (
+                    proposed_minutes
+                )
+
+                persist()
+
+                st.session_state.traffic_saved = {
+
+                    "owner": str(user),
+
+                    "name": selected_fixed["name"],
+
+                    "minutes": proposed_minutes
+
+                }
+
+                st.rerun()
+
+        # ======================================
+        # 12. 儲存成功訊息
+        # ======================================
+
+        traffic_saved = st.session_state.pop(
+            "traffic_saved", None
+        )
+
+        if (
+            traffic_saved is not None
+            and traffic_saved["owner"] == str(user)
+        ):
+
+            st.success(
+
+                f"已成功更新"
+                f"「{traffic_saved['name']}」的交通時間："
+                f"{traffic_saved['minutes']} 分鐘"
+
+            )
+
+    # ==========================================
+    # 13. 使用說明
+    # ==========================================
+
+    with st.expander("交通功能使用說明"):
+
+        st.markdown("""
+- 交通時間會安排於固定行程開始之前。
+- 交通時間屬於模型的時間占用限制。
+- 交通分鐘會向上取整至 15 分鐘的倍數。
+- 設定為 0 分鐘表示不需要交通時間。
+- API 估算結果須確認儲存後才會生效。
+- API Key 不會寫入 LifeOpt 資料庫。
+- 修改交通設定後，請重新執行最佳化。
+- 目前不支援自動 GPS 定位及返程規劃。
+        """)
+
 with tabs[6]:
     d['mode']=st.radio('模式',list(MODES),index=list(MODES).index(d['mode'])); st.write('工作學習目標比例',MODES[d['mode']],'%')
     if st.button('儲存模式'): persist(); st.success('已儲存模式')
