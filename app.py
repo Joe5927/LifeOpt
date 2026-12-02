@@ -146,9 +146,32 @@ with tabs[0]:
 
         updated_life = {}
 
+        
+        # 固定生活活動的顯示順序
+        life_order = [
+            "早餐",
+            "午餐",
+            "晚餐",
+            "刷牙洗臉",
+            "洗澡",
+            "運動",
+            "洗衣服",
+            "整理房間"
+        ]
+
+        ordered_life = sorted(
+            life.items(),
+            key=lambda item: (
+                life_order.index(item[0])
+                if item[0] in life_order
+                else len(life_order)
+            )
+        )
+
         for i, (name, config) in enumerate(
-            life.items()
+            ordered_life
         ):
+
 
             enabled = st.checkbox(
 
@@ -499,25 +522,868 @@ with tabs[0]:
         len(active_life) * days
     )
 
+
 with tabs[1]:
-    with st.form('fixed'):
-        n=st.text_input('固定行程名稱'); day=st.selectbox('日期',range(days),format_func=lambda x:names[x]); a=tm('開始'); b=tm('結束',time(10)); cat=st.selectbox('分類',d['categories']); loc=st.text_input('目的地'); repeat=st.checkbox('每週重複（依星期）'); tr=st.number_input('預留交通分鐘',0,600,0)
-        if st.form_submit_button('新增固定行程'):
-            if n and a<b and a.minute%15==b.minute%15==0:
-                d['fixed'].append(dict(name=n,start=slot(day,a),end=slot(day,b),category=cat,location=loc,travel=tr,repeat=repeat,weekday=(startdate.weekday()+day)%7,date=names[day])); persist()
-            else: st.error('請輸入有效名稱與15分鐘對齊的同日時間')
-    with st.form('task'):
-        n=st.text_input('彈性任務名稱'); dur=st.number_input('分鐘',1,10080,60); cat=st.selectbox('任務分類',d['categories']); pri=st.slider('優先度',1,5,3); req=st.checkbox('必做'); split=st.checkbox('允許分段'); early=st.number_input('最早開始格',0,H-1,0); deadline=st.number_input('截止格（不含）',1,H,H)
-        if st.form_submit_button('新增彈性任務'):
-            if n and early<deadline: d['tasks'].append(dict(name=n,duration=dur,category=cat,priority=pri,required=req,split=split,earliest=early,deadline=deadline)); persist()
-            else: st.error('資料不合法')
-    for kind in ['fixed','tasks']:
-        st.write(kind)
-        edited=st.data_editor(pd.DataFrame(d[kind]),key='edit'+kind,num_rows='fixed') if d[kind] else None
-        if edited is not None and st.button('儲存修改 '+kind): d[kind]=edited.to_dict('records'); persist(); st.rerun()
-        if d[kind]:
-            idx=st.selectbox('選擇刪除',range(len(d[kind])),format_func=lambda i:d[kind][i]['name'],key='del'+kind)
-            if st.button('刪除 '+kind): d[kind].pop(idx); persist(); st.rerun()
+
+    st.subheader("行程與任務管理")
+
+    st.caption(
+        "固定行程具有指定的開始及結束時間；"
+        "彈性任務則由最佳化模型決定實際安排時間。"
+    )
+
+    # ==========================================
+    # 1. 輔助函式
+    # ==========================================
+
+    def task_time_label(s):
+        s = int(s)
+        return f"{s // 4:02d}:{s % 4 * 15:02d}"
+
+
+    def absolute_time_label(s):
+        dt = startdate + timedelta(days=int(s) // 96)
+        local_slot = int(s) % 96
+
+        return (
+            f"{dt} "
+            f"{task_time_label(local_slot)}"
+        )
+
+
+    def split_slot(s, is_end=False):
+        s = int(s)
+
+        if is_end and s > 0 and s % 96 == 0:
+            return s // 96 - 1, 96
+
+        return s // 96, s % 96
+
+
+    def validate_task_data(
+        name, duration, earliest, deadline
+    ):
+
+        if not name.strip():
+            return "請輸入任務名稱"
+
+        if not 0 <= earliest < deadline <= H:
+            return "請確認最早開始與最晚完成時間"
+
+        rounded_duration = (
+            (duration + 14) // 15 * 15
+        )
+
+        available_minutes = (
+            deadline - earliest
+        ) * 15
+
+        if rounded_duration > available_minutes:
+            return (
+                "任務所需時間超過可安排時間範圍"
+            )
+
+        return None
+
+
+    # ==========================================
+    # 2. 行程摘要
+    # ==========================================
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "固定行程",
+        len(d["fixed"])
+    )
+
+    c2.metric(
+        "彈性任務",
+        len(d["tasks"])
+    )
+
+    c3.metric(
+        "必要彈性任務",
+        sum(
+            bool(t.get("required", False))
+            for t in d["tasks"]
+        )
+    )
+
+    fixed_tab, task_tab = st.tabs([
+        "固定行程",
+        "彈性任務"
+    ])
+
+
+    # ==========================================
+    # 3. 固定行程管理
+    # ==========================================
+
+    with fixed_tab:
+
+        st.subheader("新增固定行程")
+
+        with st.form("new_fixed_form"):
+
+            name = st.text_input(
+                "行程名稱"
+            )
+
+            c1, c2 = st.columns(2)
+
+            day = c1.selectbox(
+                "行程日期",
+                range(days),
+                format_func=lambda i: names[i]
+            )
+
+            category = c2.selectbox(
+                "行程類別",
+                d["categories"]
+            )
+
+            c1, c2 = st.columns(2)
+
+            start_slot = c1.selectbox(
+                "開始時間",
+                range(96),
+                index=36,
+                format_func=task_time_label
+            )
+
+            end_slot = c2.selectbox(
+                "結束時間",
+                range(1, 97),
+                index=39,
+                format_func=task_time_label
+            )
+
+            location = st.text_input(
+                "目的地（選填）"
+            )
+
+            travel = st.number_input(
+                "預留交通時間（分鐘）",
+                min_value=0,
+                max_value=600,
+                value=0,
+                step=15
+            )
+
+            repeat = st.checkbox(
+                "每週重複此行程"
+            )
+
+            if st.form_submit_button(
+                "新增固定行程",
+                type="primary"
+            ):
+
+                if not name.strip():
+
+                    st.error("請輸入行程名稱")
+
+                elif start_slot >= end_slot:
+
+                    st.error(
+                        "結束時間必須晚於開始時間"
+                    )
+
+                else:
+
+                    d["fixed"].append({
+
+                        "name": name.strip(),
+
+                        "start": (
+                            day * 96 + start_slot
+                        ),
+
+                        "end": (
+                            day * 96 + end_slot
+                        ),
+
+                        "category": category,
+
+                        "location": location,
+
+                        "travel": int(travel),
+
+                        "repeat": repeat,
+
+                        "weekday": (
+                            startdate.weekday() + day
+                        ) % 7,
+
+                        "date": names[day]
+
+                    })
+
+                    persist()
+
+                    st.rerun()
+
+
+        # ======================================
+        # 4. 固定行程資料表
+        # ======================================
+
+        st.divider()
+        st.subheader("目前固定行程")
+
+        if d["fixed"]:
+
+            fixed_display = []
+
+            for i, f in enumerate(d["fixed"]):
+
+                local_start = int(f["start"]) % 96
+
+                local_end = (
+                    local_start
+                    + int(f["end"])
+                    - int(f["start"])
+                )
+
+                fixed_display.append({
+
+                    "編號": i + 1,
+
+                    "行程名稱": f["name"],
+
+                    "日期": f.get("date", ""),
+
+                    "類別": f["category"],
+
+                    "開始": task_time_label(
+                        local_start
+                    ),
+
+                    "結束": task_time_label(
+                        local_end
+                    ),
+
+                    "分鐘": (
+                        f["end"] - f["start"]
+                    ) * 15,
+
+                    "交通分鐘": f.get(
+                        "travel", 0
+                    ),
+
+                    "目的地": f.get(
+                        "location", ""
+                    ),
+
+                    "每週重複": (
+                        "是"
+                        if f.get("repeat")
+                        else "否"
+                    )
+
+                })
+
+            st.dataframe(
+                pd.DataFrame(fixed_display),
+                hide_index=True,
+                width="stretch"
+            )
+
+            fixed_index = st.selectbox(
+                "選擇要管理的固定行程",
+                range(len(d["fixed"])),
+                format_func=lambda i: (
+                    f"{i + 1}. "
+                    f"{d['fixed'][i]['name']}"
+                ),
+                key="manage_fixed_index"
+            )
+
+            current = d["fixed"][fixed_index]
+
+
+            # ==================================
+            # 5. 修改固定行程
+            # ==================================
+
+            with st.expander("修改固定行程"):
+
+                old_start = (
+                    int(current["start"]) % 96
+                )
+
+                old_end = (
+                    old_start
+                    + int(current["end"])
+                    - int(current["start"])
+                )
+
+                old_end = min(
+                    96, max(1, old_end)
+                )
+
+                old_date = datetime.fromisoformat(
+                    current.get("date") or names[0]
+                ).date()
+
+                categories = list(dict.fromkeys(
+                    d["categories"]
+                    + [current["category"]]
+                ))
+
+                with st.form(
+                    f"edit_fixed_{fixed_index}"
+                ):
+
+                    edit_name = st.text_input(
+                        "行程名稱",
+                        value=current["name"]
+                    )
+
+                    edit_date = st.date_input(
+                        "行程日期",
+                        value=old_date
+                    )
+
+                    edit_category = st.selectbox(
+                        "行程類別",
+                        categories,
+                        index=categories.index(
+                            current["category"]
+                        )
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    edit_start = c1.selectbox(
+                        "開始時間",
+                        range(96),
+                        index=old_start,
+                        format_func=task_time_label
+                    )
+
+                    edit_end = c2.selectbox(
+                        "結束時間",
+                        range(1, 97),
+                        index=old_end - 1,
+                        format_func=task_time_label
+                    )
+
+                    edit_location = st.text_input(
+                        "目的地",
+                        value=current.get(
+                            "location", ""
+                        )
+                    )
+
+                    edit_travel = st.number_input(
+                        "預留交通分鐘",
+                        min_value=0,
+                        max_value=600,
+                        value=int(
+                            current.get("travel", 0)
+                        )
+                    )
+
+                    edit_repeat = st.checkbox(
+                        "每週重複",
+                        value=bool(
+                            current.get("repeat", False)
+                        )
+                    )
+
+                    if st.form_submit_button(
+                        "儲存固定行程修改"
+                    ):
+
+                        if not edit_name.strip():
+
+                            st.error("請輸入行程名稱")
+
+                        elif edit_start >= edit_end:
+
+                            st.error("時間範圍不合法")
+
+                        else:
+
+                            relative_day = (
+                                edit_date - startdate
+                            ).days
+
+                            stored_day = (
+                                relative_day
+                                if 0 <= relative_day < days
+                                else 0
+                            )
+
+                            d["fixed"][fixed_index] = dict(
+                                current,
+
+                                name=edit_name.strip(),
+
+                                start=(
+                                    stored_day * 96
+                                    + edit_start
+                                ),
+
+                                end=(
+                                    stored_day * 96
+                                    + edit_end
+                                ),
+
+                                category=edit_category,
+
+                                location=edit_location,
+
+                                travel=int(edit_travel),
+
+                                repeat=edit_repeat,
+
+                                weekday=edit_date.weekday(),
+
+                                date=str(edit_date)
+
+                            )
+
+                            persist()
+
+                            st.rerun()
+
+
+            # ==================================
+            # 6. 刪除固定行程
+            # ==================================
+
+            if st.button(
+                "刪除所選固定行程",
+                key="delete_selected_fixed"
+            ):
+
+                d["fixed"].pop(fixed_index)
+
+                persist()
+
+                st.rerun()
+
+        else:
+
+            st.info("目前沒有固定行程")
+
+
+    # ==========================================
+    # 7. 彈性任務管理
+    # ==========================================
+
+    with task_tab:
+
+        st.subheader("新增彈性任務")
+
+        st.caption(
+            "請設定任務所需時間及可安排的日期範圍，"
+            "實際開始時間將由最佳化模型決定。"
+        )
+
+        with st.form("new_flexible_task"):
+
+            name = st.text_input(
+                "任務名稱"
+            )
+
+            c1, c2 = st.columns(2)
+
+            duration = c1.number_input(
+                "所需分鐘",
+                min_value=1,
+                max_value=10080,
+                value=60,
+                step=15
+            )
+
+            category = c2.selectbox(
+                "任務類別",
+                d["categories"]
+            )
+
+            priority = st.slider(
+                "優先程度",
+                1, 5, 3
+            )
+
+            c1, c2 = st.columns(2)
+
+            required = c1.checkbox(
+                "必要任務"
+            )
+
+            split = c2.checkbox(
+                "允許分段"
+            )
+
+            st.markdown("**最早開始時間**")
+
+            c1, c2 = st.columns(2)
+
+            early_day = c1.selectbox(
+                "開始日期",
+                range(days),
+                format_func=lambda i: names[i]
+            )
+
+            early_time = c2.selectbox(
+                "最早開始",
+                range(96),
+                index=0,
+                format_func=task_time_label
+            )
+
+            st.markdown("**最晚完成時間**")
+
+            c1, c2 = st.columns(2)
+
+            end_day = c1.selectbox(
+                "截止日期",
+                range(days),
+                index=days - 1,
+                format_func=lambda i: names[i]
+            )
+
+            end_time = c2.selectbox(
+                "最晚完成",
+                range(1, 97),
+                index=95,
+                format_func=task_time_label
+            )
+
+            if st.form_submit_button(
+                "新增彈性任務",
+                type="primary"
+            ):
+
+                earliest = (
+                    early_day * 96 + early_time
+                )
+
+                deadline = (
+                    end_day * 96 + end_time
+                )
+
+                error = validate_task_data(
+                    name,
+                    int(duration),
+                    earliest,
+                    deadline
+                )
+
+                if error:
+
+                    st.error(error)
+
+                else:
+
+                    d["tasks"].append({
+
+                        "name": name.strip(),
+
+                        "duration": int(duration),
+
+                        "category": category,
+
+                        "priority": int(priority),
+
+                        "required": required,
+
+                        "split": split,
+
+                        "earliest": earliest,
+
+                        "deadline": deadline
+
+                    })
+
+                    persist()
+
+                    st.rerun()
+
+
+        # ======================================
+        # 8. 彈性任務資料表
+        # ======================================
+
+        st.divider()
+        st.subheader("目前彈性任務")
+
+        if d["tasks"]:
+
+            task_display = []
+
+            for i, t in enumerate(d["tasks"]):
+
+                earliest = int(
+                    t.get("earliest", 0)
+                )
+
+                deadline = int(
+                    t.get("deadline", H)
+                )
+
+                task_display.append({
+
+                    "編號": i + 1,
+
+                    "任務名稱": t["name"],
+
+                    "類別": t["category"],
+
+                    "需求分鐘": t["duration"],
+
+                    "優先程度": t["priority"],
+
+                    "必要任務": (
+                        "是" if t.get("required")
+                        else "否"
+                    ),
+
+                    "允許分段": (
+                        "是" if t.get("split")
+                        else "否"
+                    ),
+
+                    "最早開始": absolute_time_label(
+                        earliest
+                    ),
+
+                    "最晚完成": absolute_time_label(
+                        deadline
+                    )
+
+                })
+
+            st.dataframe(
+                pd.DataFrame(task_display),
+                hide_index=True,
+                width="stretch"
+            )
+
+            task_index = st.selectbox(
+                "選擇要管理的彈性任務",
+                range(len(d["tasks"])),
+                format_func=lambda i: (
+                    f"{i + 1}. "
+                    f"{d['tasks'][i]['name']}"
+                ),
+                key="manage_task_index"
+            )
+
+            current_task = d["tasks"][task_index]
+
+
+            # ==================================
+            # 9. 修改彈性任務
+            # ==================================
+
+            with st.expander("修改彈性任務"):
+
+                old_early = int(
+                    current_task.get("earliest", 0)
+                )
+
+                old_deadline = int(
+                    current_task.get("deadline", H)
+                )
+
+                if not (
+                    0 <= old_early
+                    < old_deadline <= H
+                ):
+
+                    st.warning(
+                        "此任務的原始時間範圍超出"
+                        "目前排程期間，請重新設定。"
+                    )
+
+                old_early = max(
+                    0, min(H - 1, old_early)
+                )
+
+                old_deadline = max(
+                    old_early + 1,
+                    min(H, old_deadline)
+                )
+
+                a_day, a_time = split_slot(
+                    old_early
+                )
+
+                b_day, b_time = split_slot(
+                    old_deadline,
+                    is_end=True
+                )
+
+                categories = list(dict.fromkeys(
+                    d["categories"]
+                    + [current_task["category"]]
+                ))
+
+                with st.form(
+                    f"edit_task_{task_index}_{days}"
+                ):
+
+                    edit_name = st.text_input(
+                        "任務名稱",
+                        value=current_task["name"]
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    edit_duration = c1.number_input(
+                        "所需分鐘",
+                        min_value=1,
+                        max_value=10080,
+                        value=int(
+                            current_task["duration"]
+                        ),
+                        step=15
+                    )
+
+                    edit_category = c2.selectbox(
+                        "任務類別",
+                        categories,
+                        index=categories.index(
+                            current_task["category"]
+                        )
+                    )
+
+                    edit_priority = st.slider(
+                        "優先程度",
+                        1, 5,
+                        int(current_task["priority"])
+                    )
+
+                    c1, c2 = st.columns(2)
+
+                    edit_required = c1.checkbox(
+                        "必要任務",
+                        value=bool(
+                            current_task.get("required")
+                        )
+                    )
+
+                    edit_split = c2.checkbox(
+                        "允許分段",
+                        value=bool(
+                            current_task.get("split")
+                        )
+                    )
+
+                    st.markdown("**最早開始時間**")
+
+                    c1, c2 = st.columns(2)
+
+                    edit_early_day = c1.selectbox(
+                        "開始日期",
+                        range(days),
+                        index=a_day,
+                        format_func=lambda i: names[i]
+                    )
+
+                    edit_early_time = c2.selectbox(
+                        "最早開始",
+                        range(96),
+                        index=a_time,
+                        format_func=task_time_label
+                    )
+
+                    st.markdown("**最晚完成時間**")
+
+                    c1, c2 = st.columns(2)
+
+                    edit_end_day = c1.selectbox(
+                        "截止日期",
+                        range(days),
+                        index=b_day,
+                        format_func=lambda i: names[i]
+                    )
+
+                    edit_end_time = c2.selectbox(
+                        "最晚完成",
+                        range(1, 97),
+                        index=b_time - 1,
+                        format_func=task_time_label
+                    )
+
+                    if st.form_submit_button(
+                        "儲存彈性任務修改"
+                    ):
+
+                        earliest = (
+                            edit_early_day * 96
+                            + edit_early_time
+                        )
+
+                        deadline = (
+                            edit_end_day * 96
+                            + edit_end_time
+                        )
+
+                        error = validate_task_data(
+                            edit_name,
+                            int(edit_duration),
+                            earliest,
+                            deadline
+                        )
+
+                        if error:
+
+                            st.error(error)
+
+                        else:
+
+                            d["tasks"][task_index] = dict(
+                                current_task,
+
+                                name=edit_name.strip(),
+
+                                duration=int(edit_duration),
+
+                                category=edit_category,
+
+                                priority=int(edit_priority),
+
+                                required=edit_required,
+
+                                split=edit_split,
+
+                                earliest=earliest,
+
+                                deadline=deadline
+
+                            )
+
+                            persist()
+
+                            st.rerun()
+
+
+            # ==================================
+            # 10. 刪除彈性任務
+            # ==================================
+
+            if st.button(
+                "刪除所選彈性任務",
+                key="delete_selected_task"
+            ):
+
+                d["tasks"].pop(task_index)
+
+                persist()
+
+                st.rerun()
+
+        else:
+
+            st.info("目前沒有彈性任務")
+
 with tabs[2]:
     st.write(d['categories']); cat=st.text_input('新分類')
     if st.button('新增分類') and cat.strip() and cat not in d['categories']: d['categories'].append(cat); persist(); st.rerun()
