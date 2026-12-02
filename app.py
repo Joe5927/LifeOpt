@@ -5998,167 +5998,775 @@ with tabs[7]:
 
 with tabs[8]:
 
+    st.subheader("智慧排程結果")
+
     r = d.get("result")
 
-    if r:
+    # ==========================================
+    # 1. 輔助函式及分類配色
+    # ==========================================
 
-        status = r["status"]
+    result_colors = {
+        "工作": "#D1A15C",
+        "學習": "#4472C4",
+        "生活": "#68B5D2",
+        "健康": "#55A868",
+        "家務": "#A68B70",
+        "休閒": "#8064A2",
+        "興趣": "#299B80",
+        "交通": "#E69A9A",
+        "睡眠": "#939AA7"
+    }
 
-        diag = r.get("diagnostics", {})
+    def result_time_label(slot):
 
-        st.subheader("智慧排程結果")
+        slot = int(slot)
 
-        st.caption(
-            f"最佳化引擎版本："
-            f"{diag.get('version', '1.0')}"
+        return (
+            f"{slot // 4:02d}:"
+            f"{slot % 4 * 15:02d}"
         )
 
-        st.write("起始日期：", r.get("date"))
 
-        if status == "OPTIMAL":
+    def result_number(value, decimals=0):
 
-            st.success("已取得全域最適解")
+        if value is None:
+            return "—"
 
-        elif status == "FEASIBLE":
+        return f"{value:,.{decimals}f}"
 
-            st.info("已取得可行解，尚未證明最適性")
+
+    # ==========================================
+    # 2. 檢查是否存在求解結果
+    # ==========================================
+
+    if not r:
+
+        st.info(
+            "目前尚未產生排程，"
+            "請先至「8 最佳化」執行求解。"
+        )
+
+    else:
+
+        status = r.get("status", "UNKNOWN")
+
+        diag = r.get("diagnostics", {}) or {}
+
+        result_days = int(r.get("days", 1))
+
+        result_date = r.get("date")
+
+        st.caption(
+            f"LifeOpt｜CP-SAT "
+            f"v{diag.get('version', '2.1')}"
+        )
+
+        st.write(
+            f"排程起始日期：{result_date}"
+        )
+
+        if r.get("generated_at"):
+
+            st.caption(
+                f"結果產生時間："
+                f"{r['generated_at']}"
+            )
+
+        # ======================================
+        # 3. 排程結果有效性
+        # ======================================
+
+        old_signature = r.get(
+            "input_signature"
+        )
+
+        if old_signature != current_signature:
+
+            st.warning(
+                "目前設定與此排程結果的輸入不同，"
+                "或此結果尚未包含資料指紋。"
+                "以下顯示的是上一次求解結果，"
+                "建議重新執行最佳化。"
+            )
 
         else:
 
-            st.error(status)
-
-        df = pd.DataFrame(r["rows"])
+            st.caption(
+                "此求解結果與目前排程設定一致。"
+            )
 
         # ======================================
-        # 1. 排程摘要
+        # 4. 求解狀態
         # ======================================
 
-        if diag:
+        if status == "OPTIMAL":
 
-            details = diag.get("task_details", [])
+            st.success(
+                "已找到並證明全域最適解。"
+            )
+
+        elif status == "FEASIBLE":
+
+            st.info(
+                "已取得可行排程，"
+                "但尚未證明全域最適性。"
+            )
+
+        elif status == "INFEASIBLE":
+
+            st.error(
+                "不存在符合所有硬性限制的排程。"
+                "請檢查必要任務、固定行程、"
+                "生活設定及時間容量。"
+            )
+
+        elif status == "UNKNOWN":
+
+            st.warning(
+                "求解器尚未取得明確結果。"
+                "可增加求解時間後重新嘗試。"
+            )
+
+        elif status == "MODEL_INVALID":
+
+            st.error(
+                "數學模型設定不合法。"
+            )
+
+        else:
+
+            st.error(
+                f"求解狀態：{status}"
+            )
+
+        # 只有可行結果才顯示排程內容
+
+        if status in ["OPTIMAL", "FEASIBLE"]:
+
+            # ==================================
+            # 5. 排程摘要
+            # ==================================
+
+            details = diag.get(
+                "task_details", []
+            ) or []
 
             selected_count = sum(
+
                 bool(t.get("selected"))
+
                 for t in details
+
             )
 
             total_count = len(details)
 
-            c1, c2, c3, c4 = st.columns(4)
+            required_count = sum(
 
-            c1.metric(
-                "完成任務",
-                f"{selected_count}/{total_count}"
+                bool(t.get("required"))
+
+                for t in details
+
+            )
+
+            selected_required = sum(
+
+                bool(t.get("required"))
+
+                and bool(t.get("selected"))
+
+                for t in details
+
             )
 
             completion_rate = (
-                100 * selected_count / total_count
-                if total_count else 0
+
+                selected_count / total_count * 100
+
+                if total_count > 0
+                else None
+
+            )
+
+            required_rate = (
+
+                selected_required
+                / required_count * 100
+
+                if required_count > 0
+                else None
+
+            )
+
+            st.subheader("排程成果摘要")
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+
+                "完成任務",
+
+                (
+                    f"{selected_count}/{total_count}"
+                    if diag else "—"
+                )
+
             )
 
             c2.metric(
+
                 "任務完成率",
-                f"{completion_rate:.1f}%"
+
+                (
+                    f"{completion_rate:.1f}%"
+                    if completion_rate is not None
+                    else "—"
+                )
+
             )
 
             c3.metric(
+
+                "必要任務完成率",
+
+                (
+                    f"{required_rate:.1f}%"
+                    if required_rate is not None
+                    else "—"
+                )
+
+            )
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+
+                "排程天數",
+
+                result_days
+
+            )
+
+            c2.metric(
+
                 "額外分段",
-                diag.get("fragmentation_score", "—")
+
+                diag.get(
+                    "fragmentation_score", "—"
+                )
+
             )
 
-            c4.metric(
+            solve_time = diag.get(
+                "solve_time"
+            )
+
+            c3.metric(
+
                 "求解時間",
-                f"{diag['solve_time']:.2f} 秒"
-            )
 
-        # ======================================
-        # 2. 甘特圖及排程資料
-        # ======================================
-
-        if not df.empty:
-
-            base = datetime.fromisoformat(
-                r["date"]
-            )
-
-            df["開始"] = df.start.map(
-
-                lambda s: base
-                + timedelta(minutes=int(s) * 15)
+                (
+                    f"{solve_time:.2f} 秒"
+                    if solve_time is not None
+                    else "—"
+                )
 
             )
 
-            df["結束"] = df.end.map(
-
-                lambda s: base
-                + timedelta(minutes=int(s) * 15)
-
-            )
-
-            df["分鐘"] = (
-                df.end - df.start
-            ) * 15
-
-            st.subheader("排程甘特圖")
-
-            fig = px.timeline(
-
-                df,
-
-                x_start="開始",
-
-                x_end="結束",
-
-                y="name",
-
-                color="category"
-
-            )
-
-            fig.update_yaxes(
-                autorange="reversed"
-            )
-
-            fig.update_layout(
-
-                xaxis_title="時間",
-
-                yaxis_title="任務",
-
-                legend_title="任務類別"
-
-            )
-
-            st.plotly_chart(
-                fig,
-                width="stretch"
+            st.caption(
+                "任務完成率以彈性任務與每日生活活動"
+                "為計算範圍，不包含固定行程及交通。"
             )
 
             # ==================================
-            # 3. 排程表格
+            # 6. 建立完整排程資料
+            # ==================================
+
+            base = datetime.fromisoformat(
+                result_date
+            )
+
+            result_horizon = result_days * 96
+
+            df = pd.DataFrame(
+
+                r.get("rows", []),
+
+                columns=[
+                    "name",
+                    "category",
+                    "start",
+                    "end"
+                ]
+
+            )
+
+            if not df.empty:
+
+                df["start"] = df["start"].astype(int)
+
+                df["end"] = df["end"].astype(int)
+
+                df = df.sort_values(
+
+                    ["start", "end"]
+
+                ).reset_index(drop=True)
+
+                df["開始"] = df["start"].map(
+
+                    lambda s: base
+                    + timedelta(minutes=s * 15)
+
+                )
+
+                df["結束"] = df["end"].map(
+
+                    lambda s: base
+                    + timedelta(minutes=s * 15)
+
+                )
+
+                df["分鐘"] = (
+
+                    df["end"] - df["start"]
+
+                ) * 15
+
+            # 自訂分類配色
+
+            custom_palette = (
+                px.colors.qualitative.Plotly
+            )
+
+            if not df.empty:
+
+                custom_categories = [
+
+                    cat
+                    for cat in df["category"].unique()
+
+                    if cat not in result_colors
+
+                ]
+
+                for i, cat in enumerate(
+                    custom_categories
+                ):
+
+                    result_colors[cat] = (
+
+                        custom_palette[
+                            i % len(custom_palette)
+                        ]
+
+                    )
+
+            # ==================================
+            # 7. 日期篩選
+            # ==================================
+
+            st.divider()
+
+            st.subheader("排程日期篩選")
+
+            result_dates = [
+
+                str(
+                    base.date()
+                    + timedelta(days=i)
+                )
+
+                for i in range(result_days)
+
+            ]
+
+            if result_days > 1:
+
+                date_filter = st.selectbox(
+
+                    "選擇查看範圍",
+
+                    ["完整排程"] + result_dates,
+
+                    key="result_date_filter"
+
+                )
+
+            else:
+
+                date_filter = result_dates[0]
+
+            if date_filter == "完整排程":
+
+                filter_start = 0
+
+                filter_end = result_horizon
+
+            else:
+
+                day_index = result_dates.index(
+                    date_filter
+                )
+
+                filter_start = day_index * 96
+
+                filter_end = (
+                    day_index + 1
+                ) * 96
+
+            if not df.empty:
+
+                filtered_df = df[
+
+                    (df["start"] < filter_end)
+
+                    &
+
+                    (df["end"] > filter_start)
+
+                ].copy()
+
+            else:
+
+                filtered_df = df.copy()
+
+            # ==================================
+            # 8. 建立每日時間區段
+            # 跨午夜的行程依日期切開
+            # ==================================
+
+            daily_rows = []
+
+            for row in df.to_dict("records"):
+
+                s = max(
+                    0, int(row["start"])
+                )
+
+                e = min(
+                    result_horizon,
+                    int(row["end"])
+                )
+
+                if s >= e:
+                    continue
+
+                while s < e:
+
+                    day = s // 96
+
+                    day_end = min(
+
+                        e,
+
+                        (day + 1) * 96
+
+                    )
+
+                    local_start = s - day * 96
+
+                    local_end = day_end - day * 96
+
+                    daily_rows.append({
+
+                        "任務名稱": row["name"],
+
+                        "任務類別": row["category"],
+
+                        "日期": result_dates[day],
+
+                        "開始": local_start / 4,
+
+                        "長度": (
+                            local_end - local_start
+                        ) / 4,
+
+                        "開始時間": result_time_label(
+                            local_start
+                        ),
+
+                        "結束時間": result_time_label(
+                            local_end
+                        ),
+
+                        "分鐘": (
+                            local_end - local_start
+                        ) * 15
+
+                    })
+
+                    s = day_end
+
+            daily_columns = [
+
+                "任務名稱",
+
+                "任務類別",
+
+                "日期",
+
+                "開始",
+
+                "長度",
+
+                "開始時間",
+
+                "結束時間",
+
+                "分鐘"
+
+            ]
+
+            daily_df = pd.DataFrame(
+
+                daily_rows,
+
+                columns=daily_columns
+
+            )
+
+            if date_filter == "完整排程":
+
+                view_df = daily_df.copy()
+
+            else:
+
+                view_df = daily_df[
+
+                    daily_df["日期"] == date_filter
+
+                ].copy()
+
+            # ==================================
+            # 9. 排程甘特圖
+            # ==================================
+
+            st.subheader("排程甘特圖")
+
+            if not view_df.empty:
+
+                if date_filter == "完整排程":
+
+                    # 每一天一列
+
+                    gantt_fig = px.bar(
+
+                        view_df,
+
+                        x="長度",
+
+                        y="日期",
+
+                        base="開始",
+
+                        color="任務類別",
+
+                        orientation="h",
+
+                        hover_name="任務名稱",
+
+                        hover_data={
+
+                            "開始時間": True,
+
+                            "結束時間": True,
+
+                            "分鐘": True,
+
+                            "開始": False,
+
+                            "長度": False
+
+                        },
+
+                        color_discrete_map=(
+                            result_colors
+                        )
+
+                    )
+
+                    gantt_fig.update_yaxes(
+
+                        categoryorder="array",
+
+                        categoryarray=result_dates,
+
+                        autorange="reversed"
+
+                    )
+
+                    chart_height = max(
+
+                        300,
+
+                        result_days * 65 + 120
+
+                    )
+
+                else:
+
+                    # 指定日期：
+                    # 每個任務區段一列
+
+                    chart_df = view_df.sort_values(
+
+                        "開始"
+
+                    ).copy()
+
+                    chart_df["顯示名稱"] = [
+
+                        f"{i + 1}. {name}"
+
+                        for i, name in enumerate(
+                            chart_df["任務名稱"]
+                        )
+
+                    ]
+
+                    gantt_fig = px.bar(
+
+                        chart_df,
+
+                        x="長度",
+
+                        y="顯示名稱",
+
+                        base="開始",
+
+                        color="任務類別",
+
+                        orientation="h",
+
+                        hover_data={
+
+                            "開始時間": True,
+
+                            "結束時間": True,
+
+                            "分鐘": True,
+
+                            "開始": False,
+
+                            "長度": False
+
+                        },
+
+                        color_discrete_map=(
+                            result_colors
+                        )
+
+                    )
+
+                    gantt_fig.update_yaxes(
+
+                        categoryorder="array",
+
+                        categoryarray=list(
+                            chart_df["顯示名稱"]
+                        ),
+
+                        autorange="reversed"
+
+                    )
+
+                    chart_height = max(
+
+                        300,
+
+                        len(chart_df) * 35 + 120
+
+                    )
+
+                gantt_fig.update_layout(
+
+                    barmode="overlay",
+
+                    height=chart_height,
+
+                    xaxis=dict(
+
+                        range=[0, 24],
+
+                        tickvals=list(
+                            range(0, 25, 2)
+                        ),
+
+                        ticktext=[
+
+                            f"{h:02d}:00"
+
+                            for h in range(
+                                0, 25, 2
+                            )
+
+                        ],
+
+                        title="時間"
+
+                    ),
+
+                    yaxis_title=None,
+
+                    legend_title="任務類別",
+
+                    margin=dict(
+                        t=20,
+                        b=20,
+                        l=20,
+                        r=20
+                    )
+
+                )
+
+                st.plotly_chart(
+
+                    gantt_fig,
+
+                    width="stretch"
+
+                )
+
+                st.caption(
+                    "將滑鼠移至色塊，"
+                    "可查看任務名稱與詳細時間。"
+                )
+
+            else:
+
+                st.info(
+                    "此日期範圍內沒有排程事項。"
+                )
+
+            # ==================================
+            # 10. 詳細排程
             # ==================================
 
             st.subheader("詳細排程")
 
-            schedule_df = df[[
-                "name",
-                "category",
-                "開始",
-                "結束",
+            schedule_columns = [
+
+                "日期",
+
+                "任務名稱",
+
+                "任務類別",
+
+                "開始時間",
+
+                "結束時間",
+
                 "分鐘"
-            ]].copy()
 
-            schedule_df = schedule_df.rename(
+            ]
 
-                columns={
+            schedule_df = view_df.sort_values(
 
-                    "name": "任務名稱",
+                ["日期", "開始"]
 
-                    "category": "任務類別"
-
-                }
-
-            )
+            )[schedule_columns].copy()
 
             st.dataframe(
 
@@ -6170,379 +6778,1315 @@ with tabs[8]:
 
             )
 
-            st.download_button(
-
-                "匯出 CSV",
-
-                schedule_df.to_csv(
-                    index=False
-                ).encode("utf-8-sig"),
-
-                "schedule.csv"
-
-            )
-
-            # ==================================
-            # 4. 時間分配圓餅圖
-            # ==================================
-
-            st.subheader("已安排時間的類別分布")
-
-            category_df = df.groupby(
-
-                "category",
-
-                as_index=False
-
-            )["分鐘"].sum()
-
-            pie = px.pie(
-
-                category_df,
-
-                names="category",
-
-                values="分鐘",
-
-                hole=0.4
-
-            )
-
-            st.plotly_chart(
-                pie,
-                width="stretch"
-            )
-
-        # ======================================
-        # 5. 未安排任務
-        # ======================================
-
-        st.subheader("未安排任務")
-
-        if r.get("missing"):
-
-            st.dataframe(
-
-                pd.DataFrame(r["missing"]),
-
-                hide_index=True
-
-            )
-
-        elif status in ["OPTIMAL", "FEASIBLE"]:
-
-            st.success("所有任務皆已安排")
-
-        else:
-
-            st.info("目前沒有可用的求解結果。")
-
-        # ======================================
-        # 6. 排程模式分析
-        # ======================================
-
-        if diag:
-
-            st.divider()
-
-            st.subheader("排程模式分析")
-
-            actual = diag.get("actual_ratio")
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "排程模式",
-                diag["mode"]
-            )
-
-            c2.metric(
-
-                "目標工作學習比例",
-
-                f"{diag['target_ratio']}%"
-
-            )
-
-            c3.metric(
-
-                "實際工作學習比例",
-
-                f"{actual:.2f}%"
-                if actual is not None
-                else "無"
-
-            )
-
-            if actual is not None:
-
-                st.progress(
-
-                    min(1.0, max(0.0, actual / 100)),
-
-                    text=f"工作學習比例：{actual:.2f}%"
-
-                )
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-
-                "工作學習時間",
-
-                f"{diag['work_minutes']} 分鐘"
-
-            )
-
-            c2.metric(
-
-                "休閒興趣時間",
-
-                f"{diag['leisure_minutes']} 分鐘"
-
-            )
-
-            ratio_error = diag.get(
-
-                "ratio_error_percentage_points",
-
-                abs(actual - diag["target_ratio"])
-                if actual is not None
-                else None
-
-            )
-
-            c3.metric(
-
-                "比例誤差",
-
-                f"{ratio_error:.2f} pp"
-                if ratio_error is not None
-                else "無"
-
-            )
-
             st.caption(
-                "模式比例僅計算工作、學習、"
-                "休閒及興趣類別的彈性任務。"
+                "跨午夜的行程會依日期分列，"
+                "此表格的分列不代表模型額外分段。"
             )
 
             # ==================================
-            # 7. 任務分段分析
+            # 11. CSV 排程匯出
             # ==================================
-
-            st.subheader("任務分段分析")
 
             c1, c2 = st.columns(2)
 
-            c1.metric(
+            full_export = daily_df.sort_values(
 
-                "總分段次數",
+                ["日期", "開始"]
 
-                diag.get("total_segments", "—")
+            )[schedule_columns]
+
+            c1.download_button(
+
+                "下載完整排程 CSV",
+
+                data=full_export.to_csv(
+
+                    index=False
+
+                ).encode("utf-8-sig"),
+
+                file_name=(
+                    f"LifeOpt_{result_date}_full.csv"
+                ),
+
+                mime="text/csv",
+
+                key="download_full_schedule"
 
             )
 
-            c2.metric(
+            c2.download_button(
 
-                "額外分段次數",
+                "下載目前篩選結果 CSV",
 
-                diag.get("fragmentation_score", "—")
+                data=schedule_df.to_csv(
+
+                    index=False
+
+                ).encode("utf-8-sig"),
+
+                file_name=(
+                    f"LifeOpt_{date_filter}.csv"
+                ),
+
+                mime="text/csv",
+
+                key="download_filtered_schedule"
 
             )
 
-            task_details = pd.DataFrame(
-                diag.get("task_details", [])
-            )
+            # ==================================
+            # 12. 已安排時間類別分布
+            # ==================================
 
-            columns = [
+            st.divider()
 
-                "name",
+            st.subheader("已安排時間的類別分布")
 
-                "duration",
+            if not view_df.empty:
 
-                "selected",
+                category_df = view_df.groupby(
 
-                "segments",
+                    "任務類別",
 
-                "segment_minutes"
+                    as_index=False
 
-            ]
+                )["分鐘"].sum()
 
-            if not task_details.empty:
+                category_fig = px.pie(
 
-                available_columns = [
+                    category_df,
 
-                    c for c in columns
+                    names="任務類別",
 
-                    if c in task_details.columns
+                    values="分鐘",
 
-                ]
+                    color="任務類別",
+
+                    color_discrete_map=(
+                        result_colors
+                    ),
+
+                    hole=0.45
+
+                )
+
+                category_fig.update_traces(
+
+                    textinfo="percent+label"
+
+                )
+
+                category_fig.update_layout(
+
+                    height=350,
+
+                    legend_title=None
+
+                )
+
+                st.plotly_chart(
+
+                    category_fig,
+
+                    width="stretch"
+
+                )
 
                 st.dataframe(
 
-                    task_details[
-                        available_columns
-                    ].rename(columns={
+                    category_df.sort_values(
 
-                        "name": "任務名稱",
+                        "分鐘",
 
-                        "duration": "需求分鐘",
+                        ascending=False
 
-                        "selected": "是否安排",
+                    ),
 
-                        "segments": "分段數量",
+                    hide_index=True,
 
-                        "segment_minutes": "各段分鐘"
-
-                    }),
-
-                    hide_index=True
+                    width="stretch"
 
                 )
 
+            else:
+
+                st.info("目前沒有可統計的任務")
+
             # ==================================
-            # 8. 數學模型診斷
+            # 13. 每日睡眠及自由時間分析
+            # 使用求解當時的設定
             # ==================================
 
-            with st.expander("CP-SAT 數學模型診斷"):
+            if (
 
-                st.write(
+                diag.get("wake_slot") is not None
 
-                    "模型版本：",
+                and
 
-                    diag.get("version", "1.0")
+                diag.get("sleep_slot") is not None
+
+            ):
+
+                result_wake = int(
+                    diag["wake_slot"]
+                )
+
+                result_sleep = int(
+                    diag["sleep_slot"]
+                )
+
+                result_free = int(
+
+                    diag.get(
+                        "minimum_free_minutes", 0
+                    )
 
                 )
+
+                # 建立所有已占用時間格
+
+                occupied_slots = set()
+
+                for row in df.to_dict("records"):
+
+                    occupied_slots.update(
+
+                        range(
+
+                            max(0, row["start"]),
+
+                            min(
+                                result_horizon,
+                                row["end"]
+                            )
+
+                        )
+
+                    )
+
+                daily_summary = []
+
+                for day in range(result_days):
+
+                    day_slots = set(
+
+                        range(
+
+                            day * 96,
+
+                            (day + 1) * 96
+
+                        )
+
+                    )
+
+                    awake_slots = set()
+
+                    for s in day_slots:
+
+                        local = s % 96
+
+                        if result_wake < result_sleep:
+
+                            awake = (
+
+                                result_wake
+
+                                <= local
+
+                                < result_sleep
+
+                            )
+
+                        elif result_wake > result_sleep:
+
+                            awake = (
+
+                                local >= result_wake
+
+                                or
+
+                                local < result_sleep
+
+                            )
+
+                        else:
+
+                            awake = False
+
+                        if awake:
+
+                            awake_slots.add(s)
+
+                    sleep_slots = (
+
+                        day_slots - awake_slots
+
+                    )
+
+                    occupied_awake = (
+
+                        awake_slots & occupied_slots
+
+                    )
+
+                    occupied_sleep = (
+
+                        sleep_slots & occupied_slots
+
+                    )
+
+                    remaining_free = (
+
+                        len(
+                            awake_slots
+                            - occupied_slots
+                        ) * 15
+
+                    )
+
+                    daily_summary.append({
+
+                        "日期": result_dates[day],
+
+                        "清醒時間": (
+
+                            len(awake_slots) * 15
+
+                        ),
+
+                        "未被占用的睡眠時間": (
+
+                            len(
+                                sleep_slots
+                                - occupied_slots
+                            ) * 15
+
+                        ),
+
+                        "清醒時段已安排": (
+
+                            len(occupied_awake) * 15
+
+                        ),
+
+                        "睡眠時段已占用": (
+
+                            len(occupied_sleep) * 15
+
+                        ),
+
+                        "剩餘自由時間": (
+
+                            remaining_free
+
+                        ),
+
+                        "最低自由時間": result_free,
+
+                        "是否滿足自由時間": (
+
+                            "是"
+
+                            if remaining_free >= result_free
+
+                            else "否"
+
+                        )
+
+                    })
+
+                summary_df = pd.DataFrame(
+                    daily_summary
+                )
+
+                if date_filter != "完整排程":
+
+                    summary_df = summary_df[
+
+                        summary_df["日期"]
+
+                        == date_filter
+
+                    ].copy()
+
+                st.subheader("每日時間使用分析")
 
                 c1, c2, c3 = st.columns(3)
 
                 c1.metric(
 
-                    "決策變數",
+                    "清醒時段已安排",
 
-                    diag["variable_count"]
-
-                )
-
-                c2.metric(
-
-                    "限制式數量",
-
-                    diag["constraint_count"]
-
-                )
-
-                c3.metric(
-
-                    "查表組合數",
-
-                    diag.get("ratio_table_size", "—")
-
-                )
-
-                c1, c2, c3 = st.columns(3)
-
-                obj = diag["objective_value"]
-
-                bound = diag["objective_bound"]
-
-                gap = (
-
-                    100 * max(0, bound - obj)
-
-                    / max(1, abs(obj))
-
-                )
-
-                c1.metric(
-
-                    "目標函數值",
-
-                    f"{obj:,.2f}"
+                    f"{summary_df['清醒時段已安排'].sum()} 分鐘"
 
                 )
 
                 c2.metric(
 
-                    "目標函數上界",
+                    "剩餘自由時間",
 
-                    f"{bound:,.2f}"
+                    f"{summary_df['剩餘自由時間'].sum()} 分鐘"
 
                 )
 
                 c3.metric(
 
-                    "最適差距",
+                    "最低自由時間合計",
 
-                    f"{gap:.2f}%"
+                    f"{summary_df['最低自由時間'].sum()} 分鐘"
 
                 )
 
-                st.write("目標函數原始分數")
+                summary_visual = summary_df.melt(
 
-                st.dataframe(pd.DataFrame({
+                    id_vars="日期",
 
-                    "項目": [
+                    value_vars=[
 
-                        "個人偏好 P",
+                        "未被占用的睡眠時間",
 
-                        "任務完成 C",
+                        "睡眠時段已占用",
 
-                        "模式偏差 D",
+                        "清醒時段已安排",
 
-                        "額外分段 S"
+                        "剩餘自由時間"
 
                     ],
 
-                    "原始分數": [
+                    var_name="時間類型",
 
-                        diag.get("preference_score"),
-
-                        diag.get("completion_score"),
-
-                        diag.get("deviation"),
-
-                        diag.get("fragmentation_score")
-
-                    ]
-
-                }), hide_index=True)
-
-                st.write(
-
-                    "每日可用任務時間（分鐘）：",
-
-                    diag.get("available_task_minutes")
+                    value_name="分鐘"
 
                 )
 
-                st.write(
+                summary_fig = px.bar(
 
-                    "最低自由時間（分鐘）：",
+                    summary_visual,
 
-                    diag.get("minimum_free_minutes")
+                    x="分鐘",
+
+                    y="日期",
+
+                    color="時間類型",
+
+                    orientation="h",
+
+                    color_discrete_map={
+
+                        "未被占用的睡眠時間": "#939AA7",
+
+                        "睡眠時段已占用": "#D65353",
+
+                        "清醒時段已安排": "#4472C4",
+
+                        "剩餘自由時間": "#299B80"
+
+                    }
 
                 )
 
-                st.write(
+                summary_fig.update_layout(
 
-                    "目標函數權重：",
+                    barmode="stack",
 
-                    diag.get("weights", {})
+                    height=max(
+
+                        230,
+
+                        len(summary_df) * 55 + 120
+
+                    ),
+
+                    xaxis=dict(
+
+                        range=[0, 1440],
+
+                        title="每日時間（分鐘）"
+
+                    ),
+
+                    yaxis_title=None,
+
+                    legend_title=None
 
                 )
 
-            with st.expander("完整模型診斷 JSON"):
+                summary_fig.update_yaxes(
 
-                st.json(diag)
+                    autorange="reversed"
+
+                )
+
+                st.plotly_chart(
+
+                    summary_fig,
+
+                    width="stretch"
+
+                )
+
+                st.dataframe(
+
+                    summary_df,
+
+                    hide_index=True,
+
+                    width="stretch"
+
+                )
+
+                if any(
+
+                    summary_df["睡眠時段已占用"] > 0
+
+                ):
+
+                    st.warning(
+                        "部分排程事項占用原先設定的睡眠時段，"
+                        "請檢查固定行程與交通設定。"
+                    )
+
+                if all(
+
+                    summary_df["是否滿足自由時間"]
+
+                    == "是"
+
+                ):
+
+                    st.success(
+                        "目前顯示的每一天均滿足最低自由時間。"
+                    )
+
+                else:
+
+                    st.warning(
+                        "部分日期未滿足最低自由時間，"
+                        "請檢查排程設定。"
+                    )
+
+                st.caption(
+                    "自由時間由清醒時段扣除已占用時間計算，"
+                    "不保證為連續時間。"
+                )
+
+            # ==================================
+            # 14. 未安排任務
+            # ==================================
+
+            st.divider()
+
+            st.subheader("未安排任務")
+
+            st.caption(
+                "以下統計為完整排程期間，"
+                "不受上方日期篩選影響。"
+            )
+
+            missing_details = [
+
+                t for t in details
+
+                if not t.get("selected", False)
+
+            ]
+
+            if missing_details:
+
+                missing_rows = []
+
+                for t in missing_details:
+
+                    missing_rows.append({
+
+                        "任務名稱": t.get(
+                            "name", ""
+                        ),
+
+                        "需求分鐘": t.get(
+                            "duration", 0
+                        ),
+
+                        "優先程度": t.get(
+                            "priority", "—"
+                        ),
+
+                        "必要任務": (
+
+                            "是"
+
+                            if t.get(
+                                "required", False
+                            )
+
+                            else "否"
+
+                        )
+
+                    })
+
+                st.warning(
+
+                    f"本次有 {len(missing_rows)} "
+
+                    "項任務未安排。"
+
+                )
+
+                st.dataframe(
+
+                    pd.DataFrame(missing_rows),
+
+                    hide_index=True,
+
+                    width="stretch"
+
+                )
+
+                st.caption(
+                    "非必要任務可能因時間容量、"
+                    "個人偏好或模式比例等因素未被選入。"
+                    "此處不推定每筆任務未安排的確切原因。"
+                )
+
+            elif r.get("missing"):
+
+                missing = r["missing"]
+
+                if isinstance(missing[0], dict):
+
+                    st.dataframe(
+
+                        pd.DataFrame(missing),
+
+                        hide_index=True,
+
+                        width="stretch"
+
+                    )
+
+                else:
+
+                    st.dataframe(
+
+                        pd.DataFrame({
+
+                            "未安排任務": missing
+
+                        }),
+
+                        hide_index=True,
+
+                        width="stretch"
+
+                    )
+
+            elif details or "missing" in r:
+
+                st.success(
+                    "所有彈性任務皆已安排。"
+                )
+
+            else:
+
+                st.info(
+                    "此結果沒有完整的未安排任務資訊。"
+                )
+
+            # ==================================
+            # 15. 排程模式分析
+            # ==================================
+
+            if diag:
+
+                st.divider()
+
+                st.subheader("排程模式分析")
+
+                st.caption(
+                    "以下為完整排程期間的模型結果，"
+                    "不受日期篩選影響。"
+                )
+
+                actual = diag.get(
+                    "actual_ratio"
+                )
+
+                target = diag.get(
+                    "target_ratio"
+                )
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+
+                    "排程模式",
+
+                    diag.get("mode", "—")
+
+                )
+
+                c2.metric(
+
+                    "目標工作學習比例",
+
+                    (
+                        f"{target}%"
+                        if target is not None
+                        else "—"
+                    )
+
+                )
+
+                c3.metric(
+
+                    "實際工作學習比例",
+
+                    (
+                        f"{actual:.2f}%"
+                        if actual is not None
+                        else "無"
+                    )
+
+                )
+
+                if (
+
+                    actual is not None
+
+                    and
+
+                    target is not None
+
+                ):
+
+                    mode_df = pd.DataFrame({
+
+                        "比例類型": [
+
+                            "模式目標",
+
+                            "實際排程"
+
+                        ],
+
+                        "工作與學習": [
+
+                            target,
+
+                            actual
+
+                        ],
+
+                        "休閒與興趣": [
+
+                            100 - target,
+
+                            100 - actual
+
+                        ]
+
+                    })
+
+                    mode_long = mode_df.melt(
+
+                        id_vars="比例類型",
+
+                        var_name="類別",
+
+                        value_name="比例"
+
+                    )
+
+                    mode_fig = px.bar(
+
+                        mode_long,
+
+                        x="比例",
+
+                        y="比例類型",
+
+                        color="類別",
+
+                        orientation="h",
+
+                        text_auto=".1f",
+
+                        color_discrete_map={
+
+                            "工作與學習": "#4472C4",
+
+                            "休閒與興趣": "#299B80"
+
+                        }
+
+                    )
+
+                    mode_fig.update_layout(
+
+                        barmode="stack",
+
+                        height=240,
+
+                        xaxis=dict(
+
+                            range=[0, 100],
+
+                            ticksuffix="%",
+
+                            title="時間比例"
+
+                        ),
+
+                        yaxis_title=None,
+
+                        legend_title=None
+
+                    )
+
+                    st.plotly_chart(
+
+                        mode_fig,
+
+                        width="stretch"
+
+                    )
+
+                ratio_error = diag.get(
+
+                    "ratio_error_percentage_points"
+
+                )
+
+                if (
+
+                    ratio_error is None
+
+                    and actual is not None
+
+                    and target is not None
+
+                ):
+
+                    ratio_error = abs(
+
+                        actual - target
+
+                    )
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+
+                    "工作學習時間",
+
+                    f"{diag.get('work_minutes', '—')} 分鐘"
+
+                )
+
+                c2.metric(
+
+                    "休閒興趣時間",
+
+                    f"{diag.get('leisure_minutes', '—')} 分鐘"
+
+                )
+
+                c3.metric(
+
+                    "比例誤差",
+
+                    (
+
+                        f"{ratio_error:.2f} pp"
+
+                        if ratio_error is not None
+
+                        else "無"
+
+                    )
+
+                )
+
+                st.caption(
+                    "模式比例只計算被安排的工作、學習、"
+                    "休閒與興趣類別的彈性任務，"
+                    "不包含固定行程及交通。"
+                )
+
+                # ==============================
+                # 16. 任務分段分析
+                # ==============================
+
+                st.subheader("任務分段分析")
+
+                c1, c2 = st.columns(2)
+
+                c1.metric(
+
+                    "總分段次數",
+
+                    diag.get(
+                        "total_segments", "—"
+                    )
+
+                )
+
+                c2.metric(
+
+                    "額外分段次數",
+
+                    diag.get(
+                        "fragmentation_score", "—"
+                    )
+
+                )
+
+                st.caption(
+                    "額外分段次數為已安排任務的分段數"
+                    "超過每項一段的部分。"
+                )
+
+                with st.expander(
+                    "查看各任務分段明細"
+                ):
+
+                    segment_rows = []
+
+                    for t in details:
+
+                        minutes = t.get(
+                            "segment_minutes", []
+                        ) or []
+
+                        segment_rows.append({
+
+                            "任務名稱": t.get(
+                                "name", ""
+                            ),
+
+                            "需求分鐘": t.get(
+                                "duration", 0
+                            ),
+
+                            "必要任務": (
+
+                                "是"
+
+                                if t.get(
+                                    "required", False
+                                )
+
+                                else "否"
+
+                            ),
+
+                            "是否安排": (
+
+                                "是"
+
+                                if t.get(
+                                    "selected", False
+                                )
+
+                                else "否"
+
+                            ),
+
+                            "分段數量": t.get(
+                                "segments", 0
+                            ),
+
+                            "各段分鐘": "、".join(
+
+                                str(m)
+
+                                for m in minutes
+
+                            ) or "—"
+
+                        })
+
+                    if segment_rows:
+
+                        st.dataframe(
+
+                            pd.DataFrame(
+                                segment_rows
+                            ),
+
+                            hide_index=True,
+
+                            width="stretch"
+
+                        )
+
+                    else:
+
+                        st.info(
+                            "沒有任務分段明細"
+                        )
+
+                # ==============================
+                # 17. CP-SAT 數學模型診斷
+                # ==============================
+
+                st.divider()
+
+                with st.expander(
+                    "CP-SAT 數學模型診斷"
+                ):
+
+                    st.write(
+
+                        "模型版本：",
+
+                        diag.get("version", "2.1")
+
+                    )
+
+                    st.write(
+                        "求解狀態：", status
+                    )
+
+                    c1, c2, c3 = st.columns(3)
+
+                    c1.metric(
+
+                        "決策變數",
+
+                        diag.get(
+                            "variable_count", "—"
+                        )
+
+                    )
+
+                    c2.metric(
+
+                        "限制式數量",
+
+                        diag.get(
+                            "constraint_count", "—"
+                        )
+
+                    )
+
+                    c3.metric(
+
+                        "查表組合數",
+
+                        diag.get(
+                            "ratio_table_size", "—"
+                        )
+
+                    )
+
+                    obj = diag.get(
+                        "objective_value"
+                    )
+
+                    bound = diag.get(
+                        "objective_bound"
+                    )
+
+                    if (
+
+                        obj is not None
+
+                        and bound is not None
+
+                    ):
+
+                        gap = (
+
+                            100
+
+                            * max(0, bound - obj)
+
+                            / max(1, abs(obj))
+
+                        )
+
+                    else:
+
+                        gap = None
+
+                    c1, c2, c3 = st.columns(3)
+
+                    c1.metric(
+
+                        "目標函數值",
+
+                        result_number(obj, 2)
+
+                    )
+
+                    c2.metric(
+
+                        "目標函數上界",
+
+                        result_number(bound, 2)
+
+                    )
+
+                    c3.metric(
+
+                        "最適差距",
+
+                        (
+
+                            f"{gap:.2f}%"
+
+                            if gap is not None
+
+                            else "—"
+
+                        )
+
+                    )
+
+                    if status == "OPTIMAL":
+
+                        st.success(
+                            "求解器已證明全域最適性。"
+                        )
+
+                    elif status == "FEASIBLE":
+
+                        st.info(
+                            "目前僅能確認此排程為可行解。"
+                        )
+
+                    st.markdown(
+                        "**目標函數原始分數**"
+                    )
+
+                    st.dataframe(
+
+                        pd.DataFrame({
+
+                            "項目": [
+
+                                "個人偏好 P",
+
+                                "任務完成 C",
+
+                                "模式偏差 D",
+
+                                "額外分段 S"
+
+                            ],
+
+                            "原始分數": [
+
+                                diag.get(
+                                    "preference_score"
+                                ),
+
+                                diag.get(
+                                    "completion_score"
+                                ),
+
+                                diag.get(
+                                    "deviation"
+                                ),
+
+                                diag.get(
+                                    "fragmentation_score"
+                                )
+
+                            ]
+
+                        }),
+
+                        hide_index=True,
+
+                        width="stretch"
+
+                    )
+
+                    st.caption(
+                        "以上為原始分數，"
+                        "不能直接視為正規化後的目標函數值。"
+                    )
+
+                    st.markdown(
+                        "**模型時間與輸入設定**"
+                    )
+
+                    model_info = {
+
+                        "排程天數": result_days,
+
+                        "時間格分鐘": 15,
+
+                        "起床時間": (
+
+                            result_time_label(
+                                diag["wake_slot"]
+                            )
+
+                            if diag.get(
+                                "wake_slot"
+                            ) is not None
+
+                            else "—"
+
+                        ),
+
+                        "睡眠時間": (
+
+                            result_time_label(
+                                diag["sleep_slot"]
+                            )
+
+                            if diag.get(
+                                "sleep_slot"
+                            ) is not None
+
+                            else "—"
+
+                        ),
+
+                        "最低自由時間": diag.get(
+                            "minimum_free_minutes"
+                        ),
+
+                        "可用任務時間": diag.get(
+                            "available_task_minutes"
+                        ),
+
+                        "固定行程數量": diag.get(
+                            "fixed_count"
+                        ),
+
+                        "時間偏好數量": diag.get(
+                            "preference_count"
+                        ),
+
+                        "求解時間上限": r.get(
+                            "max_time"
+                        )
+
+                    }
+
+                    st.dataframe(
+
+                        pd.DataFrame({
+
+                            "設定項目": list(
+                                model_info.keys()
+                            ),
+
+                            "設定值": [
+
+                                str(value)
+
+                                if value is not None
+
+                                else "—"
+
+                                for value in
+                                model_info.values()
+
+                            ]
+
+                        }),
+
+                        hide_index=True,
+
+                        width="stretch"
+
+                    )
+
+                    st.markdown(
+                        "**目標函數權重**"
+                    )
+
+                    objective_labels = {
+
+                        "preference": "個人時間偏好",
+
+                        "completion": "任務完成收益",
+
+                        "mode": "模式比例偏差",
+
+                        "fragmentation": "額外分段懲罰"
+
+                    }
+
+                    weights = diag.get(
+                        "weights", {}
+                    ) or {}
+
+                    if weights:
+
+                        weight_rows = [
+
+                            {
+
+                                "目標": objective_labels.get(
+
+                                    key, key
+
+                                ),
+
+                                "權重": f"{value}%"
+
+                            }
+
+                            for key, value in
+                            weights.items()
+
+                        ]
+
+                        st.dataframe(
+
+                            pd.DataFrame(
+                                weight_rows
+                            ),
+
+                            hide_index=True,
+
+                            width="stretch"
+
+                        )
+
+                # ==============================
+                # 18. 完整模型診斷資料
+                # ==============================
+
+                with st.expander(
+                    "完整模型診斷 JSON"
+                ):
+
+                    st.json(diag)
+
+            else:
+
+                st.info(
+                    "目前沒有完整的模型診斷資訊，"
+                    "建議重新執行最佳化。"
+                )
 
         else:
 
+            # 無可行解時不顯示甘特圖及完成率
+
             st.info(
-                "目前沒有模型診斷資訊，"
-                "請重新執行最佳化。"
+                "目前沒有可供顯示的可行排程。"
+                "請回到「8 最佳化」檢查設定後重新求解。"
             )
+
+            if diag:
+
+                with st.expander(
+                    "查看求解診斷資訊"
+                ):
+
+                    st.json(diag)
 
     else:
 
